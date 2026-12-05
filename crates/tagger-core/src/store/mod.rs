@@ -12,6 +12,7 @@
 
 mod apply;
 mod atomic;
+mod flac;
 mod lofty_store;
 mod memory;
 mod raw;
@@ -167,6 +168,13 @@ pub enum WriteNote {
         /// Fields left behind because their values don't fit the field (an unparseable
         /// date, say); they stay only in the old container.
         skipped: usize,
+    },
+    /// The new tags didn't fit in the space the file had for them, so the whole file was
+    /// rewritten to make room, with `padding` spare bytes so later edits fit without
+    /// another rewrite. Most writes only touch the tags.
+    Rewritten {
+        /// Spare bytes now reserved after the tags.
+        padding: usize,
     },
 }
 

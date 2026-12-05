@@ -31,6 +31,7 @@ use lofty::probe::Probe;
 use lofty::tag::{TagExt, TagType};
 use lofty::wavpack::WavPackFile;
 
+use super::flac;
 use super::raw::{self, RawEntry};
 use super::{
     AudioFormat, Container, FileTags, TagError, TagStore, Unsupported, WriteNote, WriteOutcome,
@@ -368,15 +369,16 @@ impl TagStore for LoftyStore {
                 f.set_ilst(tag);
                 Ok(())
             })?,
-            AudioFormat::Flac => edit(path, reader, |f: &mut FlacFile| {
-                // lofty can read an ID3v2 tag in a FLAC file but not rewrite it, and fails
-                // the save if asked to. Detached, its bytes are left in the file as they were.
-                drop(f.remove_id3v2());
-                let mut tag = f.remove_vorbis_comments().unwrap_or_default();
-                apply::vorbis(&mut tag, e);
-                f.set_vorbis_comments(tag);
-                Ok(())
-            })?,
+            AudioFormat::Flac => {
+                // Our own writer: lofty would move all the audio whenever the comment block
+                // changes size. Any ID3v2 tag in front of the stream is left as it was.
+                drop(reader);
+                if flac::write(path, e)? == flac::Written::Rewritten {
+                    outcome.notes.push(WriteNote::Rewritten {
+                        padding: flac::NEW_PADDING,
+                    });
+                }
+            }
             AudioFormat::Vorbis => edit(path, reader, |f: &mut VorbisFile| {
                 apply::vorbis(f.vorbis_comments_mut(), e);
                 Ok(())
