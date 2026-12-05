@@ -460,6 +460,18 @@ impl Comments {
                 self.entries.push(entry);
             }
         }
+        for (key, values) in edits.custom() {
+            self.entries.retain(|entry| {
+                !(entry.contains(&b'=')
+                    && entry_key(entry).eq_ignore_ascii_case(key.as_str().as_bytes()))
+            });
+            for value in values {
+                let mut entry = key.as_str().as_bytes().to_vec();
+                entry.push(b'=');
+                entry.extend_from_slice(value.as_bytes());
+                self.entries.push(entry);
+            }
+        }
     }
 }
 
@@ -487,9 +499,19 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// The key of a `KEY=value` entry; the whole entry if it has no `=`.
+fn entry_key(entry: &[u8]) -> &[u8] {
+    entry
+        .iter()
+        .position(|&b| b == b'=')
+        .map_or(entry, |i| &entry[..i])
+}
+
 fn entry_field(entry: &[u8]) -> Option<Field> {
-    let key = &entry[..entry.iter().position(|&b| b == b'=')?];
-    Field::from_key(std::str::from_utf8(key).ok()?)
+    if !entry.contains(&b'=') {
+        return None;
+    }
+    Field::from_key(std::str::from_utf8(entry_key(entry)).ok()?)
 }
 
 #[cfg(test)]

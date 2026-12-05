@@ -11,6 +11,7 @@
 //!
 //! - [`Field`]: every canonical field, with the keys it's read from and written to.
 //! - [`TagSet`]: one file's values by field; [`TagEdits`]: validated changes to them.
+//! - [`CustomKey`]: a tag outside the canonical fields; [`TagKey`]: either kind.
 //! - [`PartialDate`] and [`Mbid`]: typed views of date and MusicBrainz ID values.
 //! - [`store`]: reading and writing files ([`store::LoftyStore`]).
 //! - [`changeset`]: proposals, review, crash-safe apply and undo. The only write path
@@ -29,7 +30,7 @@ mod tags;
 pub use date::{InvalidDate, PartialDate};
 pub use field::{Field, FieldKind, UnknownField};
 pub use mbid::{InvalidMbid, Mbid};
-pub use tags::{InvalidValue, TagEdits, TagSet};
+pub use tags::{CustomKey, InvalidCustomKey, InvalidValue, TagEdits, TagKey, TagSet};
 
 /// Version of the core library, taken from the workspace version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

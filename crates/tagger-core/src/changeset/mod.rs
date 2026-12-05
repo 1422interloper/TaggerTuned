@@ -28,9 +28,8 @@ pub use apply::{ApplyOptions, ApplyReport, FileOutcome, Progress, apply, apply_w
 pub use journal::{BatchId, BatchSummary, InvalidBatchId, Journal, JournalError, UndoPlan};
 pub use preview::{FieldDiff, FileDiff, FilePreview, Preview};
 
-use crate::field::Field;
 use crate::store::TagStore;
-use crate::tags::TagEdits;
+use crate::tags::{TagEdits, TagKey};
 
 /// Where a proposed change came from. Shown in the review so a person can tell their own
 /// edits from suggestions.
@@ -60,7 +59,7 @@ pub struct Change {
 /// same file and field replaces an earlier one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Changeset {
-    files: BTreeMap<PathBuf, BTreeMap<Field, Change>>,
+    files: BTreeMap<PathBuf, BTreeMap<TagKey, Change>>,
 }
 
 impl Changeset {
@@ -70,11 +69,11 @@ impl Changeset {
         Self::default()
     }
 
-    /// Propose new values for a field. An empty list proposes removing it.
+    /// Propose new values for a field or custom tag. An empty list proposes removing it.
     pub fn set<I, S>(
         &mut self,
         path: impl Into<PathBuf>,
-        field: Field,
+        key: impl Into<TagKey>,
         values: I,
         source: Source,
     ) -> &mut Self
@@ -86,21 +85,26 @@ impl Changeset {
         self.files
             .entry(path.into())
             .or_default()
-            .insert(field, Change { values, source });
+            .insert(key.into(), Change { values, source });
         self
     }
 
-    /// Propose removing a field.
-    pub fn remove(&mut self, path: impl Into<PathBuf>, field: Field, source: Source) -> &mut Self {
-        self.set(path, field, Vec::<String>::new(), source)
+    /// Propose removing a field or custom tag.
+    pub fn remove(
+        &mut self,
+        path: impl Into<PathBuf>,
+        key: impl Into<TagKey>,
+        source: Source,
+    ) -> &mut Self {
+        self.set(path, key, Vec::<String>::new(), source)
     }
 
-    /// Drop the proposal for one field. Returns whether there was one.
-    pub fn discard(&mut self, path: &Path, field: Field) -> bool {
+    /// Drop the proposal for one field or custom tag. Returns whether there was one.
+    pub fn discard(&mut self, path: &Path, key: impl Into<TagKey>) -> bool {
         let Some(fields) = self.files.get_mut(path) else {
             return false;
         };
-        let found = fields.remove(&field).is_some();
+        let found = fields.remove(&key.into()).is_some();
         if fields.is_empty() {
             self.files.remove(path);
         }
@@ -137,11 +141,11 @@ impl Changeset {
         self.files.values().map(BTreeMap::len).sum()
     }
 
-    /// The proposals, by file then field.
-    pub fn iter(&self) -> impl Iterator<Item = (&Path, impl Iterator<Item = (Field, &Change)>)> {
+    /// The proposals, by file then field (canonical fields first, then custom tags).
+    pub fn iter(&self) -> impl Iterator<Item = (&Path, impl Iterator<Item = (&TagKey, &Change)>)> {
         self.files
             .iter()
-            .map(|(path, fields)| (path.as_path(), fields.iter().map(|(f, c)| (*f, c))))
+            .map(|(path, fields)| (path.as_path(), fields.iter()))
     }
 
     /// The proposals for one file as edits, unvalidated.
@@ -149,8 +153,8 @@ impl Changeset {
     pub fn edits(&self, path: &Path) -> Option<TagEdits> {
         let fields = self.files.get(path)?;
         let mut edits = TagEdits::new();
-        for (field, change) in fields {
-            edits.insert(*field, change.values.clone());
+        for (key, change) in fields {
+            edits.insert_key(key.clone(), change.values.clone());
         }
         Some(edits)
     }
@@ -165,6 +169,7 @@ impl Changeset {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field::Field;
 
     #[test]
     fn later_proposals_replace_earlier_ones() {

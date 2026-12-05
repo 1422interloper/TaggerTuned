@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use super::{FileTags, TagError, TagStore, WriteOutcome};
+use super::{Container, FileTags, TagError, TagStore, WriteOutcome, custom_key, native_custom_key};
 use crate::tags::TagEdits;
 
 /// Holds [`FileTags`] by path. Writes validate and apply edits exactly as [`LoftyStore`]
@@ -57,6 +57,16 @@ impl TagStore for MemoryStore {
         edits.widen_number_pairs(&file.tags);
         for (field, values) in edits.iter() {
             file.tags.set(field, values.iter().cloned());
+        }
+        if edits.custom().next().is_some() {
+            let container = *file.source.get_or_insert(Container::VorbisComments);
+            for (key, values) in edits.custom() {
+                file.unmapped
+                    .retain(|(native, _)| custom_key(container, native).as_ref() != Some(key));
+                let native = native_custom_key(container, key);
+                file.unmapped
+                    .extend(values.iter().map(|v| (native.clone(), v.clone())));
+            }
         }
         Ok(WriteOutcome::default())
     }

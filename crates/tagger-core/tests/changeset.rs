@@ -15,7 +15,7 @@ use tagger_core::changeset::{
     ApplyOptions, BatchId, Changeset, FileOutcome, Journal, Source, apply, apply_with_progress,
 };
 use tagger_core::store::{LoftyStore, TagStore};
-use tagger_core::{Field, TagEdits};
+use tagger_core::{CustomKey, Field, TagEdits, TagKey};
 
 fn tag(path: &Path, edits: &TagEdits) {
     LoftyStore.write(path, edits).unwrap();
@@ -119,7 +119,7 @@ fn a_file_changed_after_the_preview_is_skipped_not_overwritten() {
     let report = apply(&preview, &LoftyStore, &journal, &ApplyOptions::default());
     assert!(matches!(
         &report.files[0].1,
-        FileOutcome::Conflict { fields } if fields == &[Field::Album]
+        FileOutcome::Conflict { keys } if keys == &[Field::Album.into()]
     ));
     assert!(report.batch.is_none());
     assert!(entries(&journal_dir.0).is_empty(), "nothing journaled");
@@ -148,16 +148,16 @@ fn undo_leaves_fields_changed_since_the_batch() {
         .unwrap();
     assert_eq!(
         plan.conflicts,
-        vec![(flac.file.clone(), vec![Field::Genre])]
+        vec![(flac.file.clone(), vec![Field::Genre.into()])]
     );
-    let restored: Vec<Field> = plan
+    let restored: Vec<TagKey> = plan
         .changes
         .iter()
-        .flat_map(|(_, f)| f.map(|(field, _)| field))
+        .flat_map(|(_, f)| f.map(|(key, _)| key.clone()))
         .collect();
     assert_eq!(
         restored,
-        [Field::Title, Field::Album],
+        [Field::Title.into(), Field::Album.into()],
         "genre is left as Jazz"
     );
 }
@@ -284,4 +284,53 @@ fn progress_is_reported_and_cancel_stops_before_the_next_file() {
         .filter(|f| first(f, Field::Album).is_some())
         .count();
     assert_eq!(written, 1, "the second file was left alone");
+}
+
+/// Cleaning up junk custom tags is a changeset like any other, and undo brings them back.
+#[test]
+fn custom_tags_are_removed_and_restored_by_undo() {
+    let flac = Scratch::copy_of("silence.flac");
+    let uploader = CustomKey::new("UPLOADER").unwrap();
+    let source = CustomKey::new("SOURCE").unwrap();
+    tag(
+        &flac.file,
+        &TagEdits::new()
+            .set_custom(uploader.clone(), ["someone"])
+            .set_custom(source.clone(), ["WEB"]),
+    );
+    let journal_dir = TempDir::new();
+    let journal = Journal::open(&journal_dir.0).unwrap();
+
+    let mut changes = Changeset::new();
+    changes
+        .remove(
+            &flac.file,
+            CustomKey::new("uploader").unwrap(),
+            Source::Assistant,
+        )
+        .set(&flac.file, source.clone(), ["CD"], Source::Assistant);
+    let preview = changes.preview(&LoftyStore);
+    assert_eq!(preview.change_count(), 2, "{preview}");
+    assert!(
+        preview.to_string().contains("SOURCE: \"WEB\" → \"CD\""),
+        "{preview}"
+    );
+    let report = apply(&preview, &LoftyStore, &journal, &ApplyOptions::default());
+    assert_eq!(report.applied(), 1);
+    let custom = LoftyStore.read(&flac.file).unwrap().custom();
+    assert_eq!(custom.get(&uploader), None);
+    assert_eq!(custom.get(&source), Some(&vec!["CD".to_owned()]));
+
+    let plan = journal
+        .undo_plan(report.batch.as_ref().unwrap(), &LoftyStore)
+        .unwrap();
+    apply(
+        &plan.changes.preview(&LoftyStore),
+        &LoftyStore,
+        &journal,
+        &ApplyOptions::default(),
+    );
+    let custom = LoftyStore.read(&flac.file).unwrap().custom();
+    assert_eq!(custom.get(&uploader), Some(&vec!["someone".to_owned()]));
+    assert_eq!(custom.get(&source), Some(&vec!["WEB".to_owned()]));
 }

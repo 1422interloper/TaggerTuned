@@ -26,7 +26,10 @@ pub use memory::MemoryStore;
 
 use serde::{Deserialize, Serialize};
 
-use crate::tags::{InvalidValue, TagEdits, TagSet};
+use std::collections::BTreeMap;
+
+use crate::field::ITUNES_MEAN;
+use crate::tags::{CustomKey, InvalidValue, TagEdits, TagKey, TagSet};
 
 /// Reads and writes the tags of audio files.
 pub trait TagStore {
@@ -140,6 +143,59 @@ pub struct FileTags {
     /// them as plain text, may show them. Writes to such a file are refused, because
     /// saving would drop the skipped entries.
     pub partial: bool,
+}
+
+impl FileTags {
+    /// Custom tags: the entries in [`FileTags::unmapped`] that sit in [`FileTags::source`]'s
+    /// slot for custom tags (any key in Vorbis comments and APE, `TXXX` in ID3v2,
+    /// `----:com.apple.iTunes:` in MP4). Other unmapped entries, such as ID3v2 frames we don't
+    /// model, aren't custom tags: they can't be edited, only kept.
+    #[must_use]
+    pub fn custom(&self) -> BTreeMap<CustomKey, Vec<String>> {
+        let mut custom: BTreeMap<CustomKey, Vec<String>> = BTreeMap::new();
+        let Some(source) = self.source else {
+            return custom;
+        };
+        for (native, value) in &self.unmapped {
+            if let Some(key) = custom_key(source, native) {
+                custom.entry(key).or_default().push(value.clone());
+            }
+        }
+        custom
+    }
+
+    /// The current values of a field or custom tag; empty if absent.
+    #[must_use]
+    pub fn values(&self, key: &TagKey) -> Vec<String> {
+        match key {
+            TagKey::Field(field) => self.tags.get(*field).to_vec(),
+            TagKey::Custom(key) => self.custom().remove(key).unwrap_or_default(),
+        }
+    }
+}
+
+/// The custom tag a native key in `container` stands for, if any.
+pub(crate) fn custom_key(container: Container, native: &str) -> Option<CustomKey> {
+    let name = match container {
+        Container::VorbisComments | Container::Ape => native,
+        Container::Id3v2 { .. } => native.strip_prefix("TXXX:")?,
+        Container::Mp4Ilst => native
+            .strip_prefix("----:")?
+            .strip_prefix(ITUNES_MEAN)?
+            .strip_prefix(':')?,
+        Container::Id3v1 | Container::RiffInfo => return None,
+    };
+    Some(CustomKey::from_file(name))
+}
+
+/// The native key a custom tag is written under in `container`: the inverse of
+/// [`custom_key`].
+pub(crate) fn native_custom_key(container: Container, key: &CustomKey) -> String {
+    match container {
+        Container::Id3v2 { .. } => format!("TXXX:{key}"),
+        Container::Mp4Ilst => format!("----:{ITUNES_MEAN}:{key}"),
+        _ => key.as_str().to_owned(),
+    }
 }
 
 /// Something worth reporting about a successful write.

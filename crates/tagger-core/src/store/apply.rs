@@ -39,6 +39,19 @@ pub(crate) fn vorbis(tag: &mut VorbisComments, edits: &TagEdits) {
             tag.push(field.spec().vorbis.to_owned(), value.clone());
         }
     }
+    for (key, values) in edits.custom() {
+        let keys: Vec<String> = tag
+            .items()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(key.as_str()))
+            .map(|(k, _)| k.to_owned())
+            .collect();
+        for k in keys {
+            tag.remove(&k).for_each(drop);
+        }
+        for value in values {
+            tag.push(key.as_str().to_owned(), value.clone());
+        }
+    }
 }
 
 // ---- APEv2 -------------------------------------------------------------------------------
@@ -63,10 +76,32 @@ pub(crate) fn ape(tag: &mut ApeTag, edits: &TagEdits) -> Result<(), InvalidValue
             ItemValue::Text(joined.clone()),
         )
         .map_err(|e| InvalidValue {
-            field,
+            key: field.into(),
             value: joined,
             reason: e.to_string(),
         })?;
+        tag.insert(item);
+    }
+    for (key, values) in edits.custom() {
+        let existing: Vec<String> = (&*tag)
+            .into_iter()
+            .filter(|item| item.key().eq_ignore_ascii_case(key.as_str()))
+            .map(|item| item.key().to_owned())
+            .collect();
+        for k in existing {
+            tag.remove(&k);
+        }
+        if values.is_empty() {
+            continue;
+        }
+        let joined = values.join("\0");
+        let item = ApeItem::new(key.as_str().to_owned(), ItemValue::Text(joined.clone())).map_err(
+            |e| InvalidValue {
+                key: key.clone().into(),
+                value: joined,
+                reason: e.to_string(),
+            },
+        )?;
         tag.insert(item);
     }
     Ok(())
@@ -118,7 +153,7 @@ pub(crate) fn id3v2(tag: &mut Id3v2Tag, edits: &TagEdits) -> Result<(), InvalidV
             Id3Key::Date(id) => {
                 // Validated as a PartialDate already, which lofty's timestamp accepts.
                 let timestamp: Timestamp = values[0].parse().map_err(|_| InvalidValue {
-                    field,
+                    key: field.into(),
                     value: values[0].clone(),
                     reason: "not a valid ID3v2 timestamp".to_owned(),
                 })?;
@@ -148,6 +183,16 @@ pub(crate) fn id3v2(tag: &mut Id3v2Tag, edits: &TagEdits) -> Result<(), InvalidV
             Id3Key::Pair(..) => unreachable!("skipped above"),
         };
         tag.insert(frame);
+    }
+
+    for (key, values) in edits.custom() {
+        tag.retain(|frame| {
+            !matches!(frame, Frame::UserText(f) if f.description.eq_ignore_ascii_case(key.as_str()))
+        });
+        if !values.is_empty() {
+            let frame = ExtendedTextFrame::new(UTF8, key.as_str().to_owned(), values.join("\0"));
+            tag.insert(Frame::UserText(frame));
+        }
     }
 
     for (number, total) in NUMBER_PAIRS {
@@ -242,7 +287,7 @@ pub(crate) fn ilst(tag: &mut Ilst, edits: &TagEdits) -> Result<(), InvalidValue>
             )),
             Mp4Key::Int(fourcc) => {
                 let number: u16 = values[0].trim().parse().map_err(|_| InvalidValue {
-                    field,
+                    key: field.into(),
                     value: values[0].clone(),
                     reason: "MP4 stores this field as a number".to_owned(),
                 })?;
@@ -280,7 +325,7 @@ pub(crate) fn ilst(tag: &mut Ilst, edits: &TagEdits) -> Result<(), InvalidValue>
         let parse = |field: Field, v: Option<&String>| -> Result<u16, InvalidValue> {
             v.map_or(Ok(0), |s| {
                 s.parse().map_err(|_| InvalidValue {
-                    field,
+                    key: field.into(),
                     value: s.clone(),
                     reason: "MP4 stores track and disc numbers up to 65535".to_owned(),
                 })
@@ -303,6 +348,19 @@ pub(crate) fn ilst(tag: &mut Ilst, edits: &TagEdits) -> Result<(), InvalidValue>
                 data,
             },
         ));
+    }
+    for (key, values) in edits.custom() {
+        tag.retain(|atom| {
+            !matches!(atom.ident(), AtomIdent::Freeform { mean, name }
+                if mean == ITUNES_MEAN && name.eq_ignore_ascii_case(key.as_str()))
+        });
+        let ident = AtomIdent::Freeform {
+            mean: Cow::Borrowed(ITUNES_MEAN),
+            name: Cow::Owned(key.as_str().to_owned()),
+        };
+        if let Some(atom) = text_atom(ident, values) {
+            tag.insert(atom);
+        }
     }
     Ok(())
 }

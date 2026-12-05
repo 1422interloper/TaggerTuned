@@ -148,11 +148,13 @@ fn parse_flag(value: &str) -> Option<bool> {
     }
 }
 
-/// A set of changes to apply to one file: each field is either replaced with new values or,
-/// when given no values, removed. Fields not mentioned are left exactly as they are.
+/// A set of changes to apply to one file: each field or custom tag is either replaced with
+/// new values or, when given no values, removed. Anything not mentioned is left exactly as
+/// it is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TagEdits {
     changes: BTreeMap<Field, Vec<String>>,
+    custom: BTreeMap<CustomKey, Vec<String>>,
 }
 
 impl TagEdits {
@@ -184,15 +186,32 @@ impl TagEdits {
         self
     }
 
+    /// Replace a custom tag's values. An empty list removes it.
+    #[must_use]
+    pub fn set_custom<I, S>(mut self, key: CustomKey, values: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.custom
+            .insert(key, values.into_iter().map(Into::into).collect());
+        self
+    }
+
     /// Whether there are no changes.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.changes.is_empty()
+        self.changes.is_empty() && self.custom.is_empty()
     }
 
-    /// The changes, in field order. An empty slice means "remove".
+    /// The field changes, in field order. An empty slice means "remove".
     pub fn iter(&self) -> impl Iterator<Item = (Field, &[String])> {
         self.changes.iter().map(|(f, v)| (*f, v.as_slice()))
+    }
+
+    /// The custom tag changes, in key order. An empty slice means "remove".
+    pub fn custom(&self) -> impl Iterator<Item = (&CustomKey, &[String])> {
+        self.custom.iter().map(|(k, v)| (k, v.as_slice()))
     }
 
     /// The new values for a field, if this edit touches it.
@@ -201,8 +220,26 @@ impl TagEdits {
         self.changes.get(&field).map(Vec::as_slice)
     }
 
+    /// The new values for a field or custom tag, if this edit touches it.
+    #[must_use]
+    pub fn get_key(&self, key: &TagKey) -> Option<&[String]> {
+        match key {
+            TagKey::Field(field) => self.get(*field),
+            TagKey::Custom(key) => self.custom.get(key).map(Vec::as_slice),
+        }
+    }
+
     pub(crate) fn insert(&mut self, field: Field, values: Vec<String>) {
         self.changes.insert(field, values);
+    }
+
+    pub(crate) fn insert_key(&mut self, key: TagKey, values: Vec<String>) {
+        match key {
+            TagKey::Field(field) => self.insert(field, values),
+            TagKey::Custom(key) => {
+                self.custom.insert(key, values);
+            }
+        }
     }
 
     /// Check every value against its field's kind and return the edits in normalised form:
@@ -215,6 +252,13 @@ impl TagEdits {
         let mut out = TagEdits::new();
         for (field, values) in self.iter() {
             out.insert(field, normalise(field, values)?);
+        }
+        for (key, values) in self.custom() {
+            let values = values
+                .iter()
+                .map(|v| check_text(&TagKey::Custom(key.clone()), v).map(|()| v.clone()))
+                .collect::<Result<_, _>>()?;
+            out.custom.insert(key.clone(), values);
         }
         Ok(out)
     }
@@ -255,9 +299,27 @@ impl TagEdits {
     }
 }
 
+/// The checks every text value must pass, whatever its field.
+fn check_text(key: &TagKey, value: &str) -> Result<(), InvalidValue> {
+    let invalid = |reason: &str| InvalidValue {
+        key: key.clone(),
+        value: value.to_owned(),
+        reason: reason.to_owned(),
+    };
+    if value.trim().is_empty() {
+        return Err(invalid("empty value; remove the field instead"));
+    }
+    // NUL separates multiple values inside ID3v2 and APE frames, so a NUL inside a value
+    // would silently split it.
+    if value.contains('\0') {
+        return Err(invalid("contains a NUL character"));
+    }
+    Ok(())
+}
+
 fn normalise(field: Field, values: &[String]) -> Result<Vec<String>, InvalidValue> {
     let invalid = |value: &str, reason: String| InvalidValue {
-        field,
+        key: TagKey::Field(field),
         value: value.to_owned(),
         reason,
     };
@@ -275,17 +337,7 @@ fn normalise(field: Field, values: &[String]) -> Result<Vec<String>, InvalidValu
     values
         .iter()
         .map(|value| {
-            if value.trim().is_empty() {
-                return Err(invalid(
-                    value,
-                    "empty value; remove the field instead".to_owned(),
-                ));
-            }
-            // NUL separates multiple values inside ID3v2 and APE frames, so a NUL inside a
-            // value would silently split it.
-            if value.contains('\0') {
-                return Err(invalid(value, "contains a NUL character".to_owned()));
-            }
+            check_text(&TagKey::Field(field), value)?;
             match field.kind() {
                 FieldKind::Text | FieldKind::Multi => Ok(value.clone()),
                 FieldKind::Number => value
@@ -309,11 +361,153 @@ fn normalise(field: Field, values: &[String]) -> Result<Vec<String>, InvalidValu
         .collect()
 }
 
+/// The name of a tag that isn't one of the canonical [`Field`]s, such as `ENCODER` or
+/// `QBZ:TID`: what the original Tagger called a custom property.
+///
+/// Stored as Picard stores custom tags: the key itself in Vorbis comments and APE, a
+/// `TXXX` frame with this description in ID3v2, and a `----:com.apple.iTunes:` atom with
+/// this name in MP4. Names compare ignoring ASCII case, as Vorbis comment keys do.
+#[derive(Debug, Clone)]
+pub struct CustomKey(String);
+
+impl CustomKey {
+    /// A custom key, checked: 2 to 255 printable ASCII characters other than `=` (what both
+    /// Vorbis comments and APE allow), and not the name or key of a canonical field.
+    ///
+    /// # Errors
+    /// [`InvalidCustomKey`] saying why.
+    pub fn new(name: &str) -> Result<Self, InvalidCustomKey> {
+        let invalid = |reason: &str| InvalidCustomKey {
+            name: name.to_owned(),
+            reason: reason.to_owned(),
+        };
+        if !(2..=255).contains(&name.len()) {
+            return Err(invalid("must be 2 to 255 characters long"));
+        }
+        if !name
+            .bytes()
+            .all(|b| (0x20..=0x7d).contains(&b) && b != b'=')
+        {
+            return Err(invalid(
+                "may only hold printable ASCII characters other than = and ~",
+            ));
+        }
+        if Field::from_key(name).is_some() || name.parse::<Field>().is_ok() {
+            return Err(invalid("is a standard field; edit the field instead"));
+        }
+        Ok(Self(name.to_owned()))
+    }
+
+    /// A key as found in a file, not checked: files can hold keys `new` would refuse.
+    pub(crate) fn from_file(name: &str) -> Self {
+        Self(name.to_owned())
+    }
+
+    /// The name, spelled as given.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn folded(&self) -> impl Iterator<Item = u8> + '_ {
+        self.0.bytes().map(|b| b.to_ascii_lowercase())
+    }
+}
+
+impl PartialEq for CustomKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(&other.0)
+    }
+}
+
+impl Eq for CustomKey {}
+
+impl PartialOrd for CustomKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for CustomKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.folded().cmp(other.folded())
+    }
+}
+
+impl std::hash::Hash for CustomKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        for b in self.folded() {
+            state.write_u8(b);
+        }
+    }
+}
+
+impl fmt::Display for CustomKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::str::FromStr for CustomKey {
+    type Err = InvalidCustomKey;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::new(s)
+    }
+}
+
+/// A name [`CustomKey::new`] refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidCustomKey {
+    /// The name.
+    pub name: String,
+    /// Why.
+    pub reason: String,
+}
+
+impl fmt::Display for InvalidCustomKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "custom tag name {:?} {}", self.name, self.reason)
+    }
+}
+
+impl std::error::Error for InvalidCustomKey {}
+
+/// What a change addresses: a canonical field or a custom tag.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TagKey {
+    /// A canonical field.
+    Field(Field),
+    /// A custom tag.
+    Custom(CustomKey),
+}
+
+impl From<Field> for TagKey {
+    fn from(field: Field) -> Self {
+        Self::Field(field)
+    }
+}
+
+impl From<CustomKey> for TagKey {
+    fn from(key: CustomKey) -> Self {
+        Self::Custom(key)
+    }
+}
+
+impl fmt::Display for TagKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Field(field) => field.fmt(f),
+            Self::Custom(key) => key.fmt(f),
+        }
+    }
+}
+
 /// A value that doesn't fit its field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidValue {
-    /// The field being edited.
-    pub field: Field,
+    /// The field or custom tag being edited.
+    pub key: TagKey,
     /// The offending value.
     pub value: String,
     /// Why it was rejected.
@@ -325,7 +519,7 @@ impl fmt::Display for InvalidValue {
         write!(
             f,
             "invalid {} value {:?}: {}",
-            self.field, self.value, self.reason
+            self.key, self.value, self.reason
         )
     }
 }

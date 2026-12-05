@@ -25,7 +25,7 @@ use lofty::{TextEncoding, config::ParseOptions};
 use tagger_core::store::{
     AudioFormat, Container, LoftyStore, TagError, TagStore, Unsupported, WriteNote,
 };
-use tagger_core::{Field, TagEdits};
+use tagger_core::{CustomKey, Field, TagEdits};
 
 /// A 1×1 transparent PNG.
 const PNG: &[u8] = &[
@@ -162,6 +162,69 @@ fn lyrics_and_description() {
         after
             .unmapped
             .contains(&("DESCRIPTION".to_owned(), "EAC, secure mode".to_owned()))
+    );
+}
+
+/// Custom tags land in each format's custom slot, replace any existing spelling of the key,
+/// and can be removed.
+#[test]
+fn custom_tags_round_trip_in_every_format() {
+    let key = CustomKey::new("RIP DATE").unwrap();
+    for &(fixture, _) in FIXTURES {
+        let scratch = Scratch::copy_of(fixture);
+        LoftyStore
+            .write(
+                &scratch.file,
+                &TagEdits::new().set_custom(CustomKey::new("rip date").unwrap(), ["2019"]),
+            )
+            .unwrap_or_else(|e| panic!("{fixture}: {e}"));
+        LoftyStore
+            .write(
+                &scratch.file,
+                &TagEdits::new().set_custom(key.clone(), ["2020", "2021"]),
+            )
+            .unwrap();
+        let read = LoftyStore.read(&scratch.file).unwrap();
+        assert_eq!(
+            read.custom().get(&key),
+            Some(&vec!["2020".to_owned(), "2021".to_owned()]),
+            "{fixture}: replaced, whatever the case: {:?}",
+            read.unmapped
+        );
+        LoftyStore
+            .write(
+                &scratch.file,
+                &TagEdits::new().set_custom(key.clone(), Vec::<String>::new()),
+            )
+            .unwrap();
+        assert!(
+            !LoftyStore
+                .read(&scratch.file)
+                .unwrap()
+                .custom()
+                .contains_key(&key),
+            "{fixture}: removed"
+        );
+    }
+}
+
+#[test]
+fn custom_tag_names_are_checked() {
+    assert!(CustomKey::new("QBZ:TID").is_ok());
+    for bad in [
+        "",
+        "X",
+        "A=B",
+        "caf\u{e9}",
+        "ARTIST",
+        "musicbrainz_albumid",
+        "Album Artist",
+    ] {
+        assert!(CustomKey::new(bad).is_err(), "{bad:?}");
+    }
+    assert_eq!(
+        CustomKey::new("Encoder").unwrap(),
+        CustomKey::new("ENCODER").unwrap()
     );
 }
 

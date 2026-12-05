@@ -5,9 +5,8 @@ use std::path::{Path, PathBuf};
 
 use super::journal::BatchWriter;
 use super::{BatchId, FileDiff, Journal, JournalError, Preview};
-use crate::field::Field;
 use crate::store::{TagError, TagStore, WriteNote};
-use crate::tags::TagEdits;
+use crate::tags::{TagEdits, TagKey};
 
 /// How to apply a preview.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -61,8 +60,8 @@ pub enum FileOutcome {
     /// Not written: these fields changed since the preview was made, so applying would
     /// overwrite newer values. Preview again to see the current state.
     Conflict {
-        /// The fields that no longer match the preview's "before" values.
-        fields: Vec<Field>,
+        /// The fields and custom tags that no longer match the preview's "before" values.
+        keys: Vec<TagKey>,
     },
     /// Not written.
     Failed(TagError),
@@ -164,32 +163,32 @@ fn apply_file(
         Ok(current) => current,
         Err(error) => return Ok(FileOutcome::Failed(error)),
     };
-    let stale: Vec<Field> = diff
+    let stale: Vec<TagKey> = diff
         .fields
         .iter()
-        .filter(|d| current.tags.get(d.field) != d.before)
-        .map(|d| d.field)
+        .filter(|d| current.values(&d.key) != d.before)
+        .map(|d| d.key.clone())
         .collect();
     if !stale.is_empty() {
-        return Ok(FileOutcome::Conflict { fields: stale });
+        return Ok(FileOutcome::Conflict { keys: stale });
     }
 
     let writer = match batch {
         Some(writer) => writer,
         None => batch.insert(journal.begin(options.label.as_deref(), options.undoes.as_ref())?),
     };
-    writer.before(path, &current.tags, &diff.fields)?;
+    writer.before(path, &current, &diff.fields)?;
 
     let mut edits = TagEdits::new();
     for d in &diff.fields {
-        edits.insert(d.field, d.after.clone());
+        edits.insert_key(d.key.clone(), d.after.clone());
     }
     match store.write_atomic(path, &edits, options.preserve_mtime) {
         Ok(outcome) => {
             // If the file can't be read back, the journal keeps only the intended changes,
             // which is what undo falls back to.
             if let Ok(after) = store.read(path) {
-                writer.after(path, &after.tags)?;
+                writer.after(path, &after)?;
             }
             Ok(FileOutcome::Applied {
                 notes: outcome.notes,

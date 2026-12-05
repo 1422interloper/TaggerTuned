@@ -4,8 +4,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use super::{Changeset, Source};
-use crate::field::Field;
 use crate::store::{TagError, TagStore};
+use crate::tags::TagKey;
 
 /// The reviewed form of a [`Changeset`]: for each file, the fields that would change, with
 /// their current and new values. [`super::apply`] writes exactly this.
@@ -55,11 +55,11 @@ pub struct FileDiff {
     pub fields: Vec<FieldDiff>,
 }
 
-/// One field's change.
+/// One field's (or custom tag's) change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldDiff {
-    /// The field.
-    pub field: Field,
+    /// The field or custom tag.
+    pub key: TagKey,
     /// Its values when the preview was made. Empty if absent.
     pub before: Vec<String>,
     /// Its values after applying. Empty means the field is removed.
@@ -78,7 +78,7 @@ pub(super) fn build(changes: &Changeset, store: &impl TagStore) -> Preview {
 
 fn preview_file(
     path: &Path,
-    proposals: &std::collections::BTreeMap<Field, super::Change>,
+    proposals: &std::collections::BTreeMap<TagKey, super::Change>,
     changes: &Changeset,
     store: &impl TagStore,
 ) -> FilePreview {
@@ -102,12 +102,12 @@ fn preview_file(
     };
 
     let mut fields = Vec::new();
-    for (field, change) in proposals {
-        let before = current.tags.get(*field).to_vec();
-        let after = edits.get(*field).unwrap_or_default().to_vec();
+    for (key, change) in proposals {
+        let before = current.values(key);
+        let after = edits.get_key(key).unwrap_or_default().to_vec();
         if before != after {
             fields.push(FieldDiff {
-                field: *field,
+                key: key.clone(),
                 before,
                 after,
                 source: change.source,
@@ -159,11 +159,12 @@ impl Preview {
         self.diffs().next().is_none()
     }
 
-    /// Reject one field's change. Returns whether there was one.
-    pub fn reject(&mut self, path: &Path, field: Field) -> bool {
+    /// Reject one field's or custom tag's change. Returns whether there was one.
+    pub fn reject(&mut self, path: &Path, key: impl Into<TagKey>) -> bool {
+        let key = key.into();
         let mut found = false;
         self.retain(|p, diff| {
-            let hit = p == path && diff.field == field;
+            let hit = p == path && diff.key == key;
             found |= hit;
             !hit
         });
@@ -235,7 +236,7 @@ impl fmt::Display for Preview {
                         writeln!(
                             f,
                             "  {}: {} → {}",
-                            d.field,
+                            d.key,
                             Values(&d.before, "(none)"),
                             Values(&d.after, "(removed)")
                         )?;
@@ -267,6 +268,7 @@ impl fmt::Display for Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field::Field;
     use crate::store::{AudioFormat, FileTags, MemoryStore};
     use crate::tags::TagSet;
 
@@ -304,13 +306,13 @@ mod tests {
             diff.fields,
             vec![
                 FieldDiff {
-                    field: Field::Genre,
+                    key: Field::Genre.into(),
                     before: vec![],
                     after: vec!["Rock".into()],
                     source: Source::Assistant,
                 },
                 FieldDiff {
-                    field: Field::Date,
+                    key: Field::Date.into(),
                     before: vec!["2001".into()],
                     after: vec!["2001-02-03".into()],
                     source: Source::MusicBrainz,

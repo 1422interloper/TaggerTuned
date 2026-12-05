@@ -22,10 +22,9 @@ use serde::{Deserialize, Serialize};
 
 use super::preview::FieldDiff;
 use super::{Changeset, Source};
-use crate::encoding::{EncodedPath, decode_tags, encode_tags, parse_field};
-use crate::field::Field;
-use crate::store::{TagError, TagStore};
-use crate::tags::TagSet;
+use crate::encoding::{EncodedPath, parse_field};
+use crate::store::{FileTags, TagError, TagStore};
+use crate::tags::{CustomKey, TagKey};
 
 const VERSION: u32 = 1;
 const EXTENSION: &str = "jsonl";
@@ -72,8 +71,9 @@ pub struct UndoPlan {
     pub batch: BatchId,
     /// Changes restoring the old values ([`Source::Undo`]).
     pub changes: Changeset,
-    /// Fields changed again since the batch. They're left alone rather than overwritten.
-    pub conflicts: Vec<(PathBuf, Vec<Field>)>,
+    /// Fields (and custom tags) changed again since the batch. They're left alone rather
+    /// than overwritten.
+    pub conflicts: Vec<(PathBuf, Vec<TagKey>)>,
     /// Files that couldn't be read.
     pub unreadable: Vec<(PathBuf, TagError)>,
     /// Set if the batch was already undone.
@@ -234,25 +234,79 @@ impl BatchWriter {
     pub(super) fn before(
         &mut self,
         path: &Path,
-        tags: &TagSet,
+        tags: &FileTags,
         changes: &[FieldDiff],
     ) -> Result<(), JournalError> {
         self.append(&Record::Before {
             path: EncodedPath::new(path),
-            tags: encode_tags(tags),
+            tags: encode_snapshot(&snapshot(tags)),
             changes: changes
                 .iter()
-                .map(|d| (d.field.name().to_owned(), d.after.clone()))
+                .map(|d| (encode_key(&d.key), d.after.clone()))
                 .collect(),
         })
     }
 
     /// Record a file's tags as read back after the write.
-    pub(super) fn after(&mut self, path: &Path, tags: &TagSet) -> Result<(), JournalError> {
+    pub(super) fn after(&mut self, path: &Path, tags: &FileTags) -> Result<(), JournalError> {
         self.append(&Record::After {
             path: EncodedPath::new(path),
-            tags: encode_tags(tags),
+            tags: encode_snapshot(&snapshot(tags)),
         })
+    }
+}
+
+/// A file's values by field and custom tag, as the journal records them.
+type Snapshot = BTreeMap<TagKey, Vec<String>>;
+
+fn snapshot(tags: &FileTags) -> Snapshot {
+    tags.tags
+        .iter()
+        .map(|(field, values)| (TagKey::Field(field), values.to_vec()))
+        .chain(
+            tags.custom()
+                .into_iter()
+                .map(|(k, v)| (TagKey::Custom(k), v)),
+        )
+        .collect()
+}
+
+/// A field by name; a custom tag as `custom:NAME` (field names never hold a colon).
+fn encode_key(key: &TagKey) -> String {
+    match key {
+        TagKey::Field(field) => field.name().to_owned(),
+        TagKey::Custom(key) => format!("custom:{key}"),
+    }
+}
+
+fn decode_key(name: &str) -> Result<TagKey, String> {
+    match name.strip_prefix("custom:") {
+        Some(custom) => Ok(TagKey::Custom(CustomKey::from_file(custom))),
+        None => parse_field(name).map(TagKey::Field),
+    }
+}
+
+fn encode_snapshot(snapshot: &Snapshot) -> BTreeMap<String, Vec<String>> {
+    snapshot
+        .iter()
+        .map(|(k, v)| (encode_key(k), v.clone()))
+        .collect()
+}
+
+fn decode_snapshot(map: BTreeMap<String, Vec<String>>) -> Result<Snapshot, String> {
+    let mut snapshot = Snapshot::new();
+    for (name, values) in map {
+        set(&mut snapshot, decode_key(&name)?, values);
+    }
+    Ok(snapshot)
+}
+
+/// Set a key's values, removing it when there are none.
+fn set(snapshot: &mut Snapshot, key: TagKey, values: Vec<String>) {
+    if values.is_empty() {
+        snapshot.remove(&key);
+    } else {
+        snapshot.insert(key, values);
     }
 }
 
@@ -261,7 +315,7 @@ struct Batch {
     summary: BatchSummary,
     /// Per file, in the order written: tags before, intended changes, tags after (if the
     /// write completed).
-    files: Vec<(PathBuf, TagSet, TagSet)>,
+    files: Vec<(PathBuf, Snapshot, Snapshot)>,
 }
 
 impl Journal {
@@ -372,28 +426,25 @@ impl Journal {
         };
         for (path, before, after) in batch.files {
             let current = match store.read(&path) {
-                Ok(current) => current.tags,
+                Ok(current) => snapshot(&current),
                 Err(error) => {
                     plan.unreadable.push((path, error));
                     continue;
                 }
             };
-            let fields: BTreeSet<Field> = before
-                .iter()
-                .chain(after.iter())
-                .map(|(field, _)| field)
-                .collect();
+            let keys: BTreeSet<&TagKey> = before.keys().chain(after.keys()).collect();
+            let get = |s: &Snapshot, key: &TagKey| s.get(key).cloned().unwrap_or_default();
             let mut conflicts = Vec::new();
-            for field in fields {
-                let (old, new) = (before.get(field), after.get(field));
+            for key in keys {
+                let (old, new, now) = (get(&before, key), get(&after, key), get(&current, key));
                 if old == new {
                     continue;
                 }
-                if current.get(field) == new {
+                if now == new {
                     plan.changes
-                        .set(path.clone(), field, old.to_vec(), Source::Undo);
-                } else if current.get(field) != old {
-                    conflicts.push(field);
+                        .set(path.clone(), key.clone(), old, Source::Undo);
+                } else if now != old {
+                    conflicts.push(key.clone());
                 }
             }
             if !conflicts.is_empty() {
@@ -405,33 +456,12 @@ impl Journal {
 
     fn load(&self, id: &BatchId) -> Result<Batch, JournalError> {
         let path = self.batch_path(id);
-        let file = match File::open(&path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Err(JournalError::UnknownBatch(id.clone()));
-            }
-            Err(e) => return Err(io_err(&path)(e)),
-        };
-        let mut lines: Vec<String> = BufReader::new(file)
-            .lines()
-            .collect::<Result<_, _>>()
-            .map_err(io_err(&path))?;
+        let records = read_records(&path, id)?;
         let corrupt = |line: usize, message: String| JournalError::Corrupt {
             path: path.clone(),
             line,
             message,
         };
-
-        let mut records = Vec::with_capacity(lines.len());
-        let last = lines.len();
-        for (i, line) in lines.drain(..).enumerate() {
-            match serde_json::from_str::<Record>(&line) {
-                Ok(record) => records.push(record),
-                // A crash can leave the final line half-written; everything before it stands.
-                Err(_) if i + 1 == last && i > 0 => break,
-                Err(e) => return Err(corrupt(i + 1, e.to_string())),
-            }
-        }
 
         let mut records = records.into_iter().enumerate();
         let Some((
@@ -466,7 +496,7 @@ impl Journal {
 
         // Per path: tags before, and tags after (recorded, or reconstructed from the
         // intended changes when the write's outcome wasn't recorded).
-        let mut files: Vec<(PathBuf, TagSet, Option<TagSet>, TagSet)> = Vec::new();
+        let mut files: Vec<(PathBuf, Snapshot, Option<Snapshot>, Snapshot)> = Vec::new();
         for (i, record) in records {
             let line = i + 1;
             match record {
@@ -476,16 +506,20 @@ impl Journal {
                     changes,
                 } => {
                     let path = path.decode().map_err(|m| corrupt(line, m))?;
-                    let before = decode_tags(tags).map_err(|m| corrupt(line, m))?;
+                    let before = decode_snapshot(tags).map_err(|m| corrupt(line, m))?;
                     let mut intended = before.clone();
                     for (name, values) in changes {
-                        intended.set(parse_field(&name).map_err(|m| corrupt(line, m))?, values);
+                        set(
+                            &mut intended,
+                            decode_key(&name).map_err(|m| corrupt(line, m))?,
+                            values,
+                        );
                     }
                     files.push((path, before, None, intended));
                 }
                 Record::After { path, tags } => {
                     let path = path.decode().map_err(|m| corrupt(line, m))?;
-                    let after = decode_tags(tags).map_err(|m| corrupt(line, m))?;
+                    let after = decode_snapshot(tags).map_err(|m| corrupt(line, m))?;
                     let entry = files
                         .iter_mut()
                         .rev()
@@ -511,6 +545,38 @@ impl Journal {
             .collect();
         Ok(Batch { summary, files })
     }
+}
+
+/// A batch file's records. A crash can leave the final line half-written; everything
+/// before it stands.
+fn read_records(path: &Path, id: &BatchId) -> Result<Vec<Record>, JournalError> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(JournalError::UnknownBatch(id.clone()));
+        }
+        Err(e) => return Err(io_err(path)(e)),
+    };
+    let lines: Vec<String> = BufReader::new(file)
+        .lines()
+        .collect::<Result<_, _>>()
+        .map_err(io_err(path))?;
+    let last = lines.len();
+    let mut records = Vec::with_capacity(last);
+    for (i, line) in lines.iter().enumerate() {
+        match serde_json::from_str::<Record>(line) {
+            Ok(record) => records.push(record),
+            Err(_) if i + 1 == last && i > 0 => break,
+            Err(e) => {
+                return Err(JournalError::Corrupt {
+                    path: path.to_owned(),
+                    line: i + 1,
+                    message: e.to_string(),
+                });
+            }
+        }
+    }
+    Ok(records)
 }
 
 #[cfg(test)]
