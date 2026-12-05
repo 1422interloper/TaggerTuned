@@ -59,6 +59,8 @@ pub(crate) enum Id3Key {
     Ufid,
     /// A `COMM` frame with an empty description.
     Comment,
+    /// A `USLT` (unsynchronised lyrics) frame with an empty description.
+    Lyrics,
     /// A URL link frame such as `WOAR`.
     Url(&'static str),
     /// One half of a `number/total` text frame (`TRCK`, `TPOS`).
@@ -286,7 +288,12 @@ fields! {
     /// Comment.
     Comment = "comment", Text, track,
         id3: Comment, mp4: Text(*b"\xa9cmt"), vorbis: "COMMENT",
-        aliases: ["comm:description", "comment", "©cmt", "description", "icmt"];
+        aliases: ["comm:description", "comment", "©cmt", "icmt"];
+    /// Unsynchronised lyrics, as Picard keys them. Synced lyrics (`SYLT`, LRC) aren't
+    /// modelled and are kept as they are.
+    Lyrics = "lyrics", Text, track,
+        id3: Lyrics, mp4: Text(*b"\xa9lyr"), vorbis: "LYRICS",
+        aliases: ["lyrics", "unsyncedlyrics", "©lyr"];
 
     // ---- Dates (named and keyed as MusicBrainz Picard does) ------------------------------
     /// Date of the original release of this album (first release of the release group).
@@ -711,6 +718,7 @@ mod tests {
                 Id3Key::Tipl(role) => vec![format!("TIPL:{role}")],
                 Id3Key::Ufid => vec![format!("UFID:{MUSICBRAINZ_UFID_OWNER}")],
                 Id3Key::Comment => vec!["comment".to_owned()],
+                Id3Key::Lyrics => vec!["lyrics".to_owned()],
                 // A combined number/total frame reads as the number field. The total half is
                 // split out by the reader; checked below.
                 Id3Key::Pair(..) => continue,

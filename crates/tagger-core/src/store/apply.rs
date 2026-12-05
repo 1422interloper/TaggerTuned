@@ -12,7 +12,7 @@ use lofty::TextEncoding;
 use lofty::ape::{ApeItem, ApeTag};
 use lofty::id3::v2::{
     CommentFrame, ExtendedTextFrame, Frame, FrameId, Id3v2Tag, KeyValueFrame, TextInformationFrame,
-    TimestampFrame, UniqueFileIdentifierFrame, UrlLinkFrame,
+    TimestampFrame, UniqueFileIdentifierFrame, UnsynchronizedTextFrame, UrlLinkFrame,
 };
 use lofty::mp4::{Atom, AtomData, AtomIdent, DataType, Ilst};
 use lofty::ogg::tag::VorbisComments;
@@ -133,6 +133,12 @@ pub(crate) fn id3v2(tag: &mut Id3v2Tag, edits: &TagEdits) -> Result<(), InvalidV
                 values[0].clone().into_bytes(),
             )),
             Id3Key::Comment => Frame::Comment(CommentFrame::new(
+                UTF8,
+                UNKNOWN_LANGUAGE,
+                "",
+                values[0].clone(),
+            )),
+            Id3Key::Lyrics => Frame::UnsynchronizedText(UnsynchronizedTextFrame::new(
                 UTF8,
                 UNKNOWN_LANGUAGE,
                 "",

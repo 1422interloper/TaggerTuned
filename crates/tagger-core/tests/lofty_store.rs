@@ -74,6 +74,7 @@ fn full_edit() -> TagEdits {
         .set(Field::Compilation, ["1"])
         .set(Field::Bpm, ["120"])
         .set(Field::Comment, ["Comment"])
+        .set(Field::Lyrics, ["First line\nSecond line"])
         .set(Field::Producer, ["P"])
         .set(Field::Composer, ["C1", "C2"])
         .set(Field::ReleaseType, ["album", "live"])
@@ -108,6 +109,60 @@ fn every_format_round_trips_the_full_tag_set() {
         // Entries we don't model (ffmpeg's Vorbis `encoder` comment, say) are kept as-is.
         assert_eq!(after.unmapped, before.unmapped, "{fixture}");
     }
+}
+
+/// Lyrics are a `USLT` frame in MP3. A Vorbis `DESCRIPTION` is a custom tag (as in Picard),
+/// not a second comment, so editing the comment leaves it alone.
+#[test]
+fn lyrics_and_description() {
+    let mp3 = Scratch::copy_of("silence.mp3");
+    LoftyStore
+        .write(
+            &mp3.file,
+            &TagEdits::new().set(Field::Lyrics, ["La la\nla"]),
+        )
+        .unwrap();
+    let mut reader = fs::File::open(&mp3.file).unwrap();
+    let id3 = MpegFile::read_from(&mut reader, ParseOptions::new())
+        .unwrap()
+        .id3v2()
+        .cloned()
+        .unwrap();
+    let lyrics: Vec<_> = id3.unsync_text().map(|f| f.content.to_string()).collect();
+    assert_eq!(lyrics, ["La la\nla"]);
+
+    let flac = Scratch::copy_of("silence.flac");
+    let mut reader = fs::File::open(&flac.file).unwrap();
+    let mut file = FlacFile::read_from(&mut reader, ParseOptions::new()).unwrap();
+    drop(reader);
+    let mut comments = VorbisComments::default();
+    comments.push("COMMENT".into(), "old comment".into());
+    comments.push("DESCRIPTION".into(), "EAC, secure mode".into());
+    comments.push("UNSYNCEDLYRICS".into(), "Old lyrics".into());
+    file.set_vorbis_comments(comments);
+    file.save_to_path(&flac.file, WriteOptions::default())
+        .unwrap();
+
+    let before = LoftyStore.read(&flac.file).unwrap();
+    assert_eq!(before.tags.get(Field::Comment), ["old comment"]);
+    assert_eq!(
+        before.tags.get(Field::Lyrics),
+        ["Old lyrics"],
+        "UNSYNCEDLYRICS is an alias"
+    );
+    LoftyStore
+        .write(
+            &flac.file,
+            &TagEdits::new().set(Field::Comment, ["new comment"]),
+        )
+        .unwrap();
+    let after = LoftyStore.read(&flac.file).unwrap();
+    assert_eq!(after.tags.get(Field::Comment), ["new comment"]);
+    assert!(
+        after
+            .unmapped
+            .contains(&("DESCRIPTION".to_owned(), "EAC, secure mode".to_owned()))
+    );
 }
 
 #[test]

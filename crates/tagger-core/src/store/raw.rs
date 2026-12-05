@@ -75,8 +75,8 @@ pub(crate) fn id3v2(tag: &Id3v2Tag) -> Vec<RawEntry> {
     tag.iter().flat_map(id3v2_frame).collect()
 }
 
-/// The entries one ID3v2 frame contributes. Frames we don't model (pictures, lyrics,
-/// private data…) contribute none, which is also what keeps them untouched on write.
+/// The entries one ID3v2 frame contributes. Frames we don't model (pictures, synced
+/// lyrics, private data…) contribute none, which is also what keeps them untouched on write.
 pub(crate) fn id3v2_frame(frame: &Frame<'_>) -> Vec<RawEntry> {
     match frame {
         Frame::Text(f) => {
@@ -103,6 +103,14 @@ pub(crate) fn id3v2_frame(frame: &Frame<'_>) -> Vec<RawEntry> {
                 "comment".to_owned()
             } else {
                 format!("COMM:{}", f.description)
+            };
+            vec![RawEntry::new(key, f.content.clone())]
+        }
+        Frame::UnsynchronizedText(f) => {
+            let key = if f.description.is_empty() {
+                "lyrics".to_owned()
+            } else {
+                format!("USLT:{}", f.description)
             };
             vec![RawEntry::new(key, f.content.clone())]
         }
