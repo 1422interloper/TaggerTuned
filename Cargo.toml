@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/tagger-core",
+    "crates/tagger-mb",
+    "crates/tagger-ai",
+    "crates/tagger-cli",
+    "crates/tagger-gtk",
+]
+# tagger-gtk needs GTK4/libadwaita development files, which are only present in the
+# Flatpak SDK (or a GTK distrobox). Leave it out of plain `cargo build`/`cargo test`
+# on the host. Build it explicitly with `-p tagger-gtk`.
+default-members = [
+    "crates/tagger-core",
+    "crates/tagger-mb",
+    "crates/tagger-ai",
+    "crates/tagger-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+tagger-core = { path = "crates/tagger-core" }
+tagger-mb = { path = "crates/tagger-mb" }
+tagger-ai = { path = "crates/tagger-ai" }
+
+clap = { version = "4", features = ["derive"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

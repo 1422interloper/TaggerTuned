@@ -1,0 +1,21 @@
+[package]
+name = "tagger-gtk"
+description = "GTK4/libadwaita desktop front end."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The installed binary carries the app name; the crate name stays internal.
+[[bin]]
+name = "taggertuned"
+path = "src/main.rs"
+
+# gtk4 and libadwaita get added in P4 (app shell). From then on, this crate builds only
+# where GTK development files exist: in the Flatpak SDK or a GTK distrobox.
+[dependencies]
+tagger-core.workspace = true
+
+[lints]
+workspace = true
