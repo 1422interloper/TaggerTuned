@@ -1,6 +1,7 @@
 //! Writing a reviewed preview to disk.
 
-use std::path::PathBuf;
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
 
 use super::journal::BatchWriter;
 use super::{BatchId, FileDiff, Journal, JournalError, Preview};
@@ -30,6 +31,22 @@ pub struct ApplyReport {
     /// Set if the journal couldn't be written. Applying stopped there: files after the
     /// failure were left alone, because they couldn't have been undone.
     pub stopped: Option<JournalError>,
+    /// Whether the caller cancelled part-way ([`apply_with_progress`]). Files already
+    /// written stay written, and are in the journal.
+    pub cancelled: bool,
+}
+
+/// Reported after each file by [`apply_with_progress`].
+#[derive(Debug)]
+pub struct Progress<'a> {
+    /// Files handled so far, including this one.
+    pub done: usize,
+    /// Files with changes in the preview.
+    pub total: usize,
+    /// The file just handled.
+    pub path: &'a Path,
+    /// What happened to it.
+    pub outcome: &'a FileOutcome,
 }
 
 /// What happened to one file.
@@ -88,15 +105,41 @@ pub fn apply(
     journal: &Journal,
     options: &ApplyOptions,
 ) -> ApplyReport {
+    apply_with_progress(preview, store, journal, options, |_| {
+        ControlFlow::Continue(())
+    })
+}
+
+/// [`apply`], calling `progress` after each file. Returning [`ControlFlow::Break`] stops
+/// before the next file (a cancel button).
+pub fn apply_with_progress(
+    preview: &Preview,
+    store: &impl TagStore,
+    journal: &Journal,
+    options: &ApplyOptions,
+    mut progress: impl FnMut(Progress<'_>) -> ControlFlow<()>,
+) -> ApplyReport {
     let mut report = ApplyReport::default();
     let mut batch: Option<BatchWriter> = None;
-    for diff in preview.diffs() {
-        match apply_file(diff, store, journal, options, &mut batch) {
-            Ok(outcome) => report.files.push((diff.path.clone(), outcome)),
+    let total = preview.diffs().count();
+    for (i, diff) in preview.diffs().enumerate() {
+        let outcome = match apply_file(diff, store, journal, options, &mut batch) {
+            Ok(outcome) => outcome,
             Err(error) => {
                 report.stopped = Some(error);
                 break;
             }
+        };
+        let flow = progress(Progress {
+            done: i + 1,
+            total,
+            path: &diff.path,
+            outcome: &outcome,
+        });
+        report.files.push((diff.path.clone(), outcome));
+        if flow.is_break() && i + 1 < total {
+            report.cancelled = true;
+            break;
         }
     }
     report.batch = batch.map(|b| b.id().clone());

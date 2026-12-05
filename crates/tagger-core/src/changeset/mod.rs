@@ -24,7 +24,7 @@ mod preview;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub use apply::{ApplyOptions, ApplyReport, FileOutcome, apply};
+pub use apply::{ApplyOptions, ApplyReport, FileOutcome, Progress, apply, apply_with_progress};
 pub use journal::{BatchId, BatchSummary, InvalidBatchId, Journal, JournalError, UndoPlan};
 pub use preview::{FieldDiff, FileDiff, FilePreview, Preview};
 

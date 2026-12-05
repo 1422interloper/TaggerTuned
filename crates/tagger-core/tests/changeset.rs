@@ -3,6 +3,7 @@
 mod common;
 
 use std::fs;
+use std::ops::ControlFlow;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -11,7 +12,7 @@ use lofty::config::WriteOptions;
 use lofty::iff::wav::RiffInfoList;
 use lofty::tag::TagExt;
 use tagger_core::changeset::{
-    ApplyOptions, BatchId, Changeset, FileOutcome, Journal, Source, apply,
+    ApplyOptions, BatchId, Changeset, FileOutcome, Journal, Source, apply, apply_with_progress,
 };
 use tagger_core::store::{LoftyStore, TagStore};
 use tagger_core::{Field, TagEdits};
@@ -252,4 +253,35 @@ fn nothing_is_written_when_the_journal_cannot_be() {
     assert!(report.stopped.is_some());
     assert!(report.files.is_empty());
     assert_eq!(first(&flac.file, Field::Album), None);
+}
+
+#[test]
+fn progress_is_reported_and_cancel_stops_before_the_next_file() {
+    let a = Scratch::copy_of("silence.flac");
+    let b = Scratch::copy_of("silence.flac");
+    let journal_dir = TempDir::new();
+    let journal = Journal::open(&journal_dir.0).unwrap();
+    let mut changes = album_changes(&a.file);
+    changes.merge(album_changes(&b.file));
+    let preview = changes.preview(&LoftyStore);
+
+    let mut seen = Vec::new();
+    let report = apply_with_progress(
+        &preview,
+        &LoftyStore,
+        &journal,
+        &ApplyOptions::default(),
+        |p| {
+            seen.push((p.done, p.total));
+            ControlFlow::Break(())
+        },
+    );
+    assert_eq!(seen, [(1, 2)]);
+    assert!(report.cancelled);
+    assert_eq!(report.applied(), 1);
+    let written = [&a.file, &b.file]
+        .iter()
+        .filter(|f| first(f, Field::Album).is_some())
+        .count();
+    assert_eq!(written, 1, "the second file was left alone");
 }
