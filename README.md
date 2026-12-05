@@ -4,8 +4,8 @@ A music tagger for Linux, rewritten in Rust and packaged as a sandboxed Flatpak.
 It's built to tidy large music libraries and fill in their metadata according to the
 [Navidrome tagging guidelines](https://www.navidrome.org/docs/usage/library/tagging/).
 
-TaggerTuned is a fork and full rewrite of [Nickvision Tagger](https://github.com/NickvisionApps/Tagger),
-which is no longer actively developed. The rewrite aims for:
+TaggerTuned is a fork and full rewrite of [Nickvision Tagger](https://github.com/NickvisionApps/Tagger).
+The rewrite aims for:
 
 - **Security:** memory-safe Rust, a minimal Flatpak sandbox, a strict dependency
   policy, and treating every file and network response as untrusted input.
