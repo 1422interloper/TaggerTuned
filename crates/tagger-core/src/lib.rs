@@ -1,19 +1,22 @@
 //! Core library for TaggerTuned.
 //!
 //! This crate owns the canonical tag model (MusicBrainz Picard's field names and keys),
-//! reading and writing tags, library scanning, the Navidrome conformance linter, and
-//! changesets. A changeset is the only path that writes to disk.
+//! reading and writing tags, library scanning, library checks and changesets. A changeset
+//! is the only path that writes to disk.
 //!
 //! It deliberately has no GUI and no network dependencies, so it builds and tests on
 //! any host.
 //!
 //! # Tag model
 //!
-//! - [`Field`]: every canonical field Navidrome reads, with its aliases per format.
+//! - [`Field`]: every canonical field, with the keys it's read from and written to.
 //! - [`TagSet`]: one file's values by field; [`TagEdits`]: validated changes to them.
 //! - [`PartialDate`] and [`Mbid`]: typed views of date and MusicBrainz ID values.
 //! - [`store`]: reading and writing files ([`store::LoftyStore`]).
+//! - [`changeset`]: proposals, review, crash-safe apply and undo. The only write path
+//!   the apps use.
 
+pub mod changeset;
 mod date;
 mod field;
 mod mbid;

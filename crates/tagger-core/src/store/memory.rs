@@ -60,6 +60,16 @@ impl TagStore for MemoryStore {
         }
         Ok(WriteOutcome::default())
     }
+
+    /// Writes to memory are already all-or-nothing, so there's no temporary copy.
+    fn write_atomic(
+        &self,
+        path: &Path,
+        edits: &TagEdits,
+        _preserve_mtime: bool,
+    ) -> Result<WriteOutcome, TagError> {
+        self.write(path, edits)
+    }
 }
 
 #[cfg(test)]

@@ -1,10 +1,12 @@
 //! Round-trip tests of `LoftyStore` against real (silent, generated) files of every format.
 //! Regenerate the fixtures with `tests/fixtures/generate.sh`.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+mod common;
 
+use std::fs;
+use std::path::Path;
+
+use common::Scratch;
 use lofty::ape::{ApeItem, ApeTag};
 use lofty::config::WriteOptions;
 use lofty::file::AudioFile;
@@ -38,48 +40,6 @@ const RELEASE: &str = "5b11f4ce-a62d-471e-81fc-a69a8278c7da";
 const RECORDING: &str = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae";
 const ARTIST_A: &str = "0383dadf-2a4e-4d10-a46a-e9e041da8eb3";
 const ARTIST_B: &str = "a74b1b7f-71a5-4011-9441-d0b5e4122711";
-
-/// A copy of a fixture in its own temporary directory, removed on drop.
-struct Scratch {
-    dir: PathBuf,
-    file: PathBuf,
-}
-
-impl Scratch {
-    fn empty_dir() -> PathBuf {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("tagger-core-test-{}-{n}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    fn copy_of(fixture: &str) -> Self {
-        let dir = Self::empty_dir();
-        let file = dir.join(fixture);
-        fs::copy(fixture_path(fixture), &file).unwrap();
-        Self { dir, file }
-    }
-
-    fn with_bytes(name: &str, bytes: &[u8]) -> Self {
-        let dir = Self::empty_dir();
-        let file = dir.join(name);
-        fs::write(&file, bytes).unwrap();
-        Self { dir, file }
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
-
-fn fixture_path(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name)
-}
 
 const FIXTURES: &[(&str, AudioFormat)] = &[
     ("silence.mp3", AudioFormat::Mpeg),

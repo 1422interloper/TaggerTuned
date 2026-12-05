@@ -4,12 +4,14 @@
 //! [`LoftyStore`] implements it for real files; [`MemoryStore`] holds tags in memory for
 //! tests of code built on top.
 //!
-//! Writes edit the file's existing tag in place: only the fields named in a [`TagEdits`]
-//! change, and every frame, atom or comment we don't model (pictures, lyrics, private
-//! frames…) is kept. A `TagStore` writes to whatever path it's given. Making the write
-//! atomic (temporary copy, then rename) is the job of the changeset layer above it.
+//! Writes edit the file's existing tag: only the fields named in a [`TagEdits`] change,
+//! and every frame, atom or comment we don't model (pictures, lyrics, private frames…) is
+//! kept. [`TagStore::write`] edits the file in place; [`TagStore::write_atomic`] edits a
+//! copy and renames it into place, so a crash can't leave a half-written file. The
+//! changeset layer only ever uses the latter.
 
 mod apply;
+mod atomic;
 mod lofty_store;
 mod memory;
 mod raw;
@@ -38,6 +40,25 @@ pub trait TagStore {
     /// [`TagError::InvalidValue`] if an edit doesn't fit its field (nothing is written), and
     /// the same errors as [`TagStore::read`].
     fn write(&self, path: &Path, edits: &TagEdits) -> Result<WriteOutcome, TagError>;
+
+    /// Like [`TagStore::write`], but crash-safe: the edits go to a temporary copy beside
+    /// the file, which is flushed to disk and renamed over it. After a crash the path holds
+    /// either the old file or the new one.
+    ///
+    /// The file keeps its permission bits, and its modification time too when
+    /// `preserve_mtime` is set. Symbolic links are refused ([`Unsupported::Symlink`]).
+    ///
+    /// # Errors
+    /// As for [`TagStore::write`]. Edits are validated before the file is copied.
+    fn write_atomic(
+        &self,
+        path: &Path,
+        edits: &TagEdits,
+        preserve_mtime: bool,
+    ) -> Result<WriteOutcome, TagError> {
+        let edits = edits.validated()?;
+        atomic::replace(path, preserve_mtime, |temp| self.write(temp, &edits))
+    }
 }
 
 /// Audio formats we read and write.
@@ -160,6 +181,9 @@ pub enum Unsupported {
     Wma,
     /// Not an audio format we recognise.
     UnknownFormat,
+    /// A symbolic link. Writing would replace the link with a regular file, so it's
+    /// refused; edit the file it points to instead.
+    Symlink,
 }
 
 impl fmt::Display for Unsupported {
@@ -167,6 +191,7 @@ impl fmt::Display for Unsupported {
         f.write_str(match self {
             Self::Wma => "WMA files are not supported yet",
             Self::UnknownFormat => "not a recognised audio format",
+            Self::Symlink => "symbolic links are not written; edit the file they point to",
         })
     }
 }
@@ -205,6 +230,15 @@ impl TagError {
         Self::Io {
             path: path.to_owned(),
             source,
+        }
+    }
+
+    /// The file has entries lofty couldn't parse ([`FileTags::partial`]), and saving it
+    /// would drop them.
+    pub(crate) fn partial(path: &Path) -> Self {
+        Self::Corrupt {
+            path: path.to_owned(),
+            message: "some tag entries can't be parsed, and saving would drop them".into(),
         }
     }
 

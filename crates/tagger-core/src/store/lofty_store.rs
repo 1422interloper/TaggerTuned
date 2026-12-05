@@ -324,10 +324,7 @@ impl TagStore for LoftyStore {
         let mut edits = edits.validated()?;
         let current = self.read(path)?;
         if current.partial {
-            return Err(TagError::Corrupt {
-                path: path.to_owned(),
-                message: "some tag entries can't be parsed, and saving would drop them".into(),
-            });
+            return Err(TagError::partial(path));
         }
         let mut outcome = WriteOutcome::default();
         // Writing to a container TagLib isn't reading would make it the first non-empty
