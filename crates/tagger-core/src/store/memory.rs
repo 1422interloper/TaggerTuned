@@ -5,7 +5,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use super::{Container, FileTags, TagError, TagStore, WriteOutcome, custom_key, native_custom_key};
+use super::{
+    Container, FileTags, TagError, TagStore, WriteOutcome, custom_key, native_custom_key,
+    picture_support, prepare_pictures,
+};
+use crate::picture::{Picture, PictureInfo, PictureKind};
 use crate::tags::TagEdits;
 
 /// Holds [`FileTags`] by path. Writes validate and apply edits exactly as [`LoftyStore`]
@@ -14,7 +18,28 @@ use crate::tags::TagEdits;
 /// [`LoftyStore`]: super::LoftyStore
 #[derive(Debug, Default)]
 pub struct MemoryStore {
-    files: Mutex<HashMap<PathBuf, FileTags>>,
+    files: Mutex<HashMap<PathBuf, Stored>>,
+}
+
+#[derive(Debug)]
+struct Stored {
+    tags: FileTags,
+    pictures: Vec<(PictureKind, Picture)>,
+}
+
+impl Stored {
+    fn list_pictures(&mut self) {
+        self.tags.pictures = self
+            .pictures
+            .iter()
+            .map(|(kind, p)| PictureInfo {
+                kind: *kind,
+                mime: p.mime().to_owned(),
+                description: p.description().to_owned(),
+                size: p.data().len() as u64,
+            })
+            .collect();
+    }
 }
 
 impl MemoryStore {
@@ -24,18 +49,34 @@ impl MemoryStore {
         Self::default()
     }
 
-    /// Add or replace a file.
+    /// Add or replace a file, with no pictures ([`FileTags::pictures`] is ignored).
     pub fn insert(&self, path: impl Into<PathBuf>, tags: FileTags) {
-        self.lock().insert(path.into(), tags);
+        let mut stored = Stored {
+            tags,
+            pictures: Vec::new(),
+        };
+        stored.list_pictures();
+        self.lock().insert(path.into(), stored);
+    }
+
+    /// Replace a file's pictures. Returns whether the file exists.
+    pub fn set_pictures(&self, path: &Path, pictures: Vec<(PictureKind, Picture)>) -> bool {
+        let mut files = self.lock();
+        let Some(stored) = files.get_mut(path) else {
+            return false;
+        };
+        stored.pictures = pictures;
+        stored.list_pictures();
+        true
     }
 
     /// A copy of a file's current tags.
     #[must_use]
     pub fn get(&self, path: &Path) -> Option<FileTags> {
-        self.lock().get(path).cloned()
+        self.lock().get(path).map(|s| s.tags.clone())
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, FileTags>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, Stored>> {
         // The map is always left consistent, so a panic elsewhere can't poison its contents.
         self.files.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -50,10 +91,34 @@ impl TagStore for MemoryStore {
         self.get(path).ok_or_else(|| not_found(path))
     }
 
+    fn read_pictures(&self, path: &Path) -> Result<Vec<(PictureKind, Picture)>, TagError> {
+        let files = self.lock();
+        let stored = files.get(path).ok_or_else(|| not_found(path))?;
+        Ok(stored.pictures.clone())
+    }
+
     fn write(&self, path: &Path, edits: &TagEdits) -> Result<WriteOutcome, TagError> {
-        let mut edits = edits.validated()?;
+        let edits = edits.validated()?;
         let mut files = self.lock();
-        let file = files.get_mut(path).ok_or_else(|| not_found(path))?;
+        let stored = files.get_mut(path).ok_or_else(|| not_found(path))?;
+        for (kind, pictures) in edits.pictures() {
+            picture_support(stored.tags.format, kind, pictures).map_err(|reason| {
+                TagError::Unsupported {
+                    path: path.to_owned(),
+                    reason,
+                }
+            })?;
+        }
+        let mut edits = prepare_pictures(stored.tags.format, &stored.pictures, &edits);
+        for (kind, pictures) in edits.pictures() {
+            // New pictures follow the ones kept, as in a rewritten FLAC file.
+            stored.pictures.retain(|(k, _)| *k != kind);
+            stored
+                .pictures
+                .extend(pictures.iter().map(|p| (kind, p.clone())));
+        }
+        stored.list_pictures();
+        let file = &mut stored.tags;
         edits.widen_number_pairs(&file.tags);
         for (field, values) in edits.iter() {
             file.tags.set(field, values.iter().cloned());
@@ -101,6 +166,7 @@ mod tests {
                 source: None,
                 tags: TagSet::new(),
                 unmapped: vec![],
+                pictures: vec![],
                 partial: false,
             },
         );

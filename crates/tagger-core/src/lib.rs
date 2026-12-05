@@ -24,12 +24,17 @@ mod encoding;
 mod field;
 pub mod library;
 mod mbid;
+mod picture;
 pub mod store;
 mod tags;
 
 pub use date::{InvalidDate, PartialDate};
 pub use field::{Field, FieldKind, UnknownField};
 pub use mbid::{InvalidMbid, Mbid};
+pub use picture::{
+    InvalidPicture, MAX_PICTURE_SIZE, Picture, PictureHash, PictureInfo, PictureKind, PictureRef,
+    sniff_mime,
+};
 pub use tags::{CustomKey, InvalidCustomKey, InvalidValue, TagEdits, TagKey, TagSet};
 
 /// Version of the core library, taken from the workspace version.

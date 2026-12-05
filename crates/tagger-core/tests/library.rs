@@ -15,7 +15,7 @@ use tagger_core::library::{
     AlbumKey, CacheError, Library, RescanSummary, ScanError, cache_file_name,
 };
 use tagger_core::store::{AudioFormat, FileTags, LoftyStore, TagError, TagStore, WriteOutcome};
-use tagger_core::{Field, TagEdits};
+use tagger_core::{Field, Picture, PictureKind, TagEdits};
 
 const RELEASE: &str = "f5093c06-23e3-404f-aeaa-40f72885ee3a";
 
@@ -30,6 +30,9 @@ impl TagStore for Counting {
     }
     fn write(&self, path: &Path, edits: &TagEdits) -> Result<WriteOutcome, TagError> {
         LoftyStore.write(path, edits)
+    }
+    fn read_pictures(&self, path: &Path) -> Result<Vec<(PictureKind, Picture)>, TagError> {
+        LoftyStore.read_pictures(path)
     }
 }
 

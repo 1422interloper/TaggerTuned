@@ -3,32 +3,38 @@
 //! A FLAC file is `fLaC`, then metadata blocks, then audio. Encoders leave a PADDING block
 //! so tags can grow without moving the audio, but lofty keeps padding as it is and shifts
 //! every byte of audio whenever the Vorbis comment block changes size. This writer reuses
-//! the space instead: each run of adjacent comment and padding blocks is free space, and the
-//! new comment block goes into the first run it fits, the rest of the run becoming padding.
-//! If it moved, its old run becomes padding. Only bytes that differ are written. Usually
-//! that is a few hundred bytes; with [`super::atomic`] on a copy-on-write filesystem the
-//! whole crash-safe write then costs about that much.
+//! the space instead. Padding is free space, and so are the blocks being replaced: the
+//! comment block when the comments change, and the picture blocks of each picture kind
+//! being edited. Each run of adjacent free blocks can be rearranged: new blocks go into the
+//! first run they fit (the comment block preferring its own), the rest of a run becomes
+//! padding, and so does a run whose blocks were all removed. Removing a cover therefore
+//! turns its block into padding without moving anything. Only bytes that differ are
+//! written. For a tag edit that is usually a few hundred bytes; with [`super::atomic`] on a
+//! copy-on-write filesystem the whole crash-safe write then costs about that much.
 //!
 //! Only when nothing fits is the metadata rewritten, with [`NEW_PADDING`] bytes of padding
 //! so the next edits fit, and the audio shifted once.
 //!
 //! Everything else is kept byte for byte: an ID3v2 tag in front of the stream, STREAMINFO,
-//! seek tables, pictures, cue sheets, the comment block's vendor string, and comments we
-//! don't model, even ones that aren't valid UTF-8.
+//! seek tables, pictures of other kinds, cue sheets, the comment block's vendor string, and
+//! comments we don't model, even ones that aren't valid UTF-8.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use lofty::io::FileLike;
+use lofty::picture::PictureInformation;
 
 use super::TagError;
 use crate::field::Field;
+use crate::picture::{Picture, PictureInfo, PictureKind};
 use crate::tags::TagEdits;
 
 const STREAMINFO: u8 = 0;
 const PADDING: u8 = 1;
 const VORBIS_COMMENT: u8 = 4;
+const PICTURE: u8 = 6;
 /// Block type 127 is forbidden: it would make a header look like a frame sync code.
 const INVALID: u8 = 127;
 const HEADER: usize = 4;
@@ -56,6 +62,8 @@ struct Block {
     offset: u64,
     /// Its content length, without the header.
     len: usize,
+    /// For a picture block, its picture type code.
+    picture: Option<u32>,
 }
 
 impl Block {
@@ -85,7 +93,8 @@ impl Layout {
     }
 }
 
-/// Apply `edits` to the Vorbis comments of the FLAC file at `path`, in place.
+/// Apply `edits` to the Vorbis comments and picture blocks of the FLAC file at `path`, in
+/// place.
 pub(super) fn write(path: &Path, edits: &TagEdits) -> Result<Written, TagError> {
     let corrupt = |message: &str| TagError::Corrupt {
         path: path.to_owned(),
@@ -97,10 +106,7 @@ pub(super) fn write(path: &Path, edits: &TagEdits) -> Result<Written, TagError> 
         .write(true)
         .open(path)
         .map_err(io_err)?;
-    let layout = read_layout(&mut file).map_err(|e| match e {
-        LayoutError::Io(e) => io_err(e),
-        LayoutError::Corrupt(m) => corrupt(m),
-    })?;
+    let layout = read_layout(&mut file).map_err(|e| layout_error(path, e))?;
 
     let mut comment_blocks = layout
         .blocks
@@ -121,39 +127,118 @@ pub(super) fn write(path: &Path, edits: &TagEdits) -> Result<Written, TagError> 
         }
         None => None,
     };
-
     let mut comments = old.clone().unwrap_or_default();
     comments.edit(edits);
-    let unchanged = match &old {
-        Some(old) => *old == comments,
-        None => comments.entries.is_empty(),
+    let comments_changed = match &old {
+        Some(old) => *old != comments,
+        None => !comments.entries.is_empty(),
     };
-    if unchanged {
+
+    // Picture kinds whose blocks differ from what's asked.
+    let current = read_picture_blocks(&mut file, &layout).map_err(io_err)?;
+    let changed_kinds: Vec<u32> = edits
+        .pictures()
+        .filter(|(kind, pictures)| {
+            let code = u32::from(kind.code());
+            let now = current
+                .iter()
+                .filter(|(_, c, _)| *c == code)
+                .map(|(_, _, p)| p);
+            !now.eq(pictures.iter())
+        })
+        .map(|(kind, _)| u32::from(kind.code()))
+        .collect();
+    if !comments_changed && changed_kinds.is_empty() {
         return Ok(Written::Unchanged);
     }
-    let content = comments.encode();
-    if content.len() > MAX_CONTENT {
+
+    let mut new = Vec::new();
+    if comments_changed {
+        new.push(NewBlock {
+            ty: VORBIS_COMMENT,
+            content: comments.encode(),
+            home: old_index,
+        });
+    }
+    for (kind, pictures) in edits.pictures() {
+        if changed_kinds.contains(&u32::from(kind.code())) {
+            for picture in pictures {
+                new.push(NewBlock {
+                    ty: PICTURE,
+                    content: encode_picture(kind, picture),
+                    home: None,
+                });
+            }
+        }
+    }
+    if new.iter().any(|b| b.content.len() > MAX_CONTENT) {
         return Err(TagError::io(
             path,
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "the tags exceed FLAC's 16 MiB block limit",
+                "the tags or a picture exceed FLAC's 16 MiB block limit",
             ),
         ));
     }
+    let free = |i: usize, b: &Block| match b.ty {
+        PADDING => true,
+        VORBIS_COMMENT => comments_changed && Some(i) == old_index,
+        PICTURE => b.picture.is_some_and(|code| changed_kinds.contains(&code)),
+        _ => false,
+    };
 
-    let written = if let Some(writes) = plan_in_place(&layout, old_index, &content) {
+    let written = if let Some(writes) = plan_in_place(&layout, &free, &new) {
         let mut bytes = 0;
-        for (offset, new) in writes {
-            bytes += write_changes(&mut file, offset, &new).map_err(io_err)?;
+        for (offset, data) in writes {
+            bytes += write_changes(&mut file, offset, &data).map_err(io_err)?;
         }
         Written::InPlace { bytes }
     } else {
-        rewrite(&mut file, &layout, old_index, &content).map_err(io_err)?;
+        rewrite(&mut file, &layout, &free, &new).map_err(io_err)?;
         Written::Rewritten
     };
     file.sync_data().map_err(io_err)?;
     Ok(written)
+}
+
+/// The pictures in the FLAC file at `path`, bytes included, in file order. Picture blocks
+/// that are malformed or of an undefined kind are skipped (and kept by writes).
+pub(super) fn pictures(path: &Path) -> Result<Vec<(PictureKind, Picture)>, TagError> {
+    let mut file = File::open(path).map_err(|e| TagError::io(path, e))?;
+    let layout = read_layout(&mut file).map_err(|e| layout_error(path, e))?;
+    let blocks = read_picture_blocks(&mut file, &layout).map_err(|e| TagError::io(path, e))?;
+    Ok(blocks
+        .into_iter()
+        .filter_map(|(_, code, p)| Some((PictureKind::from_code(code)?, p)))
+        .collect())
+}
+
+/// What [`pictures`] would return, without reading the images: only each picture block's
+/// leading fields are read. Best effort, for scanning: a file this can't make sense of
+/// lists no pictures, and a write would report the problem.
+pub(super) fn picture_infos(path: &Path) -> Vec<PictureInfo> {
+    let summarise = || -> Result<Vec<PictureInfo>, LayoutError> {
+        let mut file = File::open(path)?;
+        let layout = read_layout(&mut file)?;
+        let mut infos = Vec::new();
+        for block in layout.blocks.iter().filter(|b| b.ty == PICTURE) {
+            if let Some(info) = picture_info(&mut file, block)? {
+                infos.push(info);
+            }
+        }
+        Ok(infos)
+    };
+    summarise().unwrap_or_default()
+}
+
+fn layout_error(path: &Path, e: LayoutError) -> TagError {
+    match e {
+        LayoutError::Io(e) => TagError::io(path, e),
+        LayoutError::Corrupt(message) => TagError::Corrupt {
+            path: path.to_owned(),
+            message: message.to_owned(),
+        },
+    }
 }
 
 // ---- Layout ------------------------------------------------------------------------------
@@ -214,11 +299,21 @@ fn read_layout(file: &mut File) -> Result<Layout, LayoutError> {
                 "the first metadata block isn't STREAMINFO",
             ));
         }
-        let block = Block { ty, offset, len };
+        let mut block = Block {
+            ty,
+            offset,
+            len,
+            picture: None,
+        };
         if block.end() > file_len {
             return Err(LayoutError::Corrupt(
                 "a metadata block runs past the end of the file",
             ));
+        }
+        if ty == PICTURE && len >= 4 {
+            let mut code = [0; 4];
+            file.read_exact(&mut code)?;
+            block.picture = Some(u32::from_be_bytes(code));
         }
         blocks.push(block);
         offset = block.end();
@@ -252,21 +347,35 @@ impl Run {
     fn contains(&self, index: usize) -> bool {
         (self.first..=self.last).contains(&index)
     }
+}
 
-    /// Whether a comment block of `content_len` fits, leaving no space or enough for a
-    /// padding header (a gap of 1–3 bytes can't be described).
-    fn fits(&self, content_len: usize) -> bool {
-        let need = (HEADER + content_len) as u64;
-        self.size() == need || self.size() >= need + HEADER as u64
+/// Whether a block of `need` bytes (header included) fits in `room`, leaving no space or
+/// enough for a padding header (a gap of 1–3 bytes can't be described).
+fn fits(room: u64, need: u64) -> bool {
+    room == need || room >= need + HEADER as u64
+}
+
+/// A block to place.
+struct NewBlock {
+    ty: u8,
+    content: Vec<u8>,
+    /// The block it replaces, whose run it would rather stay in.
+    home: Option<usize>,
+}
+
+impl NewBlock {
+    fn size(&self) -> u64 {
+        (HEADER + self.content.len()) as u64
     }
 }
 
-fn runs(layout: &Layout) -> Vec<Run> {
-    let free = |b: &Block| b.ty == VORBIS_COMMENT || b.ty == PADDING;
+type Free<'a> = dyn Fn(usize, &Block) -> bool + 'a;
+
+fn runs(layout: &Layout, free: &Free<'_>) -> Vec<Run> {
     let final_index = layout.blocks.len() - 1;
     let mut runs: Vec<Run> = Vec::new();
     for (i, block) in layout.blocks.iter().enumerate() {
-        if !free(block) {
+        if !free(i, block) {
             continue;
         }
         match runs.last_mut() {
@@ -289,40 +398,46 @@ fn runs(layout: &Layout) -> Vec<Run> {
     runs
 }
 
-/// The writes that put the new comment block into existing space, or `None` if it fits
-/// nowhere. Prefers the run that already holds the comments.
+/// The writes that put the new blocks into free space, or `None` if they don't all fit.
+/// Blocks are placed first-fit in order, a block with a home preferring its home's run.
+/// Free space left in a run becomes padding; a run whose blocks were all freed becomes
+/// one padding block. Runs of nothing but padding that receive nothing aren't touched.
 fn plan_in_place(
     layout: &Layout,
-    old_index: Option<usize>,
-    content: &[u8],
+    free: &Free<'_>,
+    new: &[NewBlock],
 ) -> Option<Vec<(u64, Vec<u8>)>> {
-    let runs = runs(layout);
-    let home = old_index.and_then(|i| runs.iter().copied().find(|r| r.contains(i)));
-    let target = home
-        .filter(|r| r.fits(content.len()))
-        .or_else(|| runs.iter().copied().find(|r| r.fits(content.len())))?;
+    let runs = runs(layout, free);
+    let mut placed: Vec<Vec<&NewBlock>> = vec![Vec::new(); runs.len()];
+    let mut used = vec![0_u64; runs.len()];
+    for block in new {
+        let room = |r: usize| fits(runs[r].size() - used[r], block.size());
+        let home = block
+            .home
+            .and_then(|h| runs.iter().position(|run| run.contains(h)));
+        let r = home
+            .filter(|&r| room(r))
+            .or_else(|| (0..runs.len()).find(|&r| room(r)))?;
+        placed[r].push(block);
+        used[r] += block.size();
+    }
 
     let mut writes = Vec::new();
-    let mut bytes = Vec::with_capacity(usize::try_from(target.size()).ok()?);
-    let leftover = usize::try_from(target.size()).ok()? - HEADER - content.len();
-    push_block(
-        &mut bytes,
-        VORBIS_COMMENT,
-        target.is_final && leftover == 0,
-        content,
-    );
-    if leftover > 0 {
-        push_padding(&mut bytes, target.is_final, leftover - HEADER);
-    }
-    writes.push((target.start, bytes));
-    if let Some(home) = home.filter(|h| h.start != target.start) {
-        let mut bytes = Vec::new();
-        push_padding(
-            &mut bytes,
-            home.is_final,
-            usize::try_from(home.size()).ok()? - HEADER,
-        );
-        writes.push((home.start, bytes));
+    for (r, run) in runs.iter().enumerate() {
+        let freed = (run.first..=run.last).any(|i| layout.blocks[i].ty != PADDING);
+        if placed[r].is_empty() && !freed {
+            continue;
+        }
+        let leftover = usize::try_from(run.size() - used[r]).ok()?;
+        let mut bytes = Vec::with_capacity(usize::try_from(run.size()).ok()?);
+        for (i, block) in placed[r].iter().enumerate() {
+            let last = run.is_final && leftover == 0 && i + 1 == placed[r].len();
+            push_block(&mut bytes, block.ty, last, &block.content);
+        }
+        if leftover > 0 {
+            push_padding(&mut bytes, run.is_final, leftover - HEADER);
+        }
+        writes.push((run.start, bytes));
     }
     Some(writes)
 }
@@ -371,39 +486,170 @@ fn write_changes(file: &mut File, offset: u64, new: &[u8]) -> io::Result<usize> 
     Ok(last - first)
 }
 
-/// Rebuild the metadata: every block but padding as it was, the new comments in place of
-/// the old (or after STREAMINFO), then fresh padding. Shifts the audio.
-fn rewrite(
-    file: &mut File,
-    layout: &Layout,
-    old_index: Option<usize>,
-    content: &[u8],
-) -> io::Result<()> {
+/// Rebuild the metadata: every block that isn't free as it was, the new comment block in
+/// place of the old (or after STREAMINFO), the new pictures after the kept blocks, then
+/// fresh padding. Shifts the audio.
+fn rewrite(file: &mut File, layout: &Layout, free: &Free<'_>, new: &[NewBlock]) -> io::Result<()> {
     let start = layout.start();
     let old = read_at(
         file,
         start,
         usize::try_from(layout.audio_start() - start).unwrap_or(usize::MAX),
     )?;
-    let mut region = Vec::with_capacity(old.len() + content.len() + NEW_PADDING);
+    let comments = new.iter().find(|b| b.ty == VORBIS_COMMENT);
+    let size: usize = new.iter().map(|b| HEADER + b.content.len()).sum();
+    let mut region = Vec::with_capacity(old.len() + size + NEW_PADDING);
     for (i, block) in layout.blocks.iter().enumerate() {
-        match block.ty {
-            PADDING => {}
-            VORBIS_COMMENT => push_block(&mut region, VORBIS_COMMENT, false, content),
-            _ => {
-                let at = usize::try_from(block.offset - start).unwrap_or(usize::MAX);
-                let raw = &old[at..at + HEADER + block.len];
-                region.push(raw[0] & 0x7f);
-                region.extend_from_slice(&raw[1..]);
-            }
+        if let Some(c) = comments.filter(|c| c.home == Some(i)) {
+            push_block(&mut region, VORBIS_COMMENT, false, &c.content);
+        } else if !free(i, block) {
+            let at = usize::try_from(block.offset - start).unwrap_or(usize::MAX);
+            let raw = &old[at..at + HEADER + block.len];
+            region.push(raw[0] & 0x7f);
+            region.extend_from_slice(&raw[1..]);
         }
-        if i == 0 && old_index.is_none() {
-            push_block(&mut region, VORBIS_COMMENT, false, content);
+        if let Some(c) = comments.filter(|c| i == 0 && c.home.is_none()) {
+            push_block(&mut region, VORBIS_COMMENT, false, &c.content);
         }
+    }
+    for block in new.iter().filter(|b| b.ty != VORBIS_COMMENT) {
+        push_block(&mut region, block.ty, false, &block.content);
     }
     push_padding(&mut region, true, NEW_PADDING);
     file.splice(start..layout.audio_start(), &region)?;
     file.flush()
+}
+
+// ---- Pictures ----------------------------------------------------------------------------
+
+/// Every picture block that parses, as (block index, type code, picture).
+fn read_picture_blocks(file: &mut File, layout: &Layout) -> io::Result<Vec<(usize, u32, Picture)>> {
+    let mut out = Vec::new();
+    for (i, block) in layout.blocks.iter().enumerate() {
+        if block.ty == PICTURE {
+            let content = read_at(file, block.offset + HEADER as u64, block.len)?;
+            if let Some((code, picture)) = parse_picture(&content) {
+                out.push((i, code, picture));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A FLAC picture block's content: type, MIME type, description, width, height, colour
+/// depth, palette size, then the image, with big-endian 32-bit lengths.
+fn parse_picture(content: &[u8]) -> Option<(u32, Picture)> {
+    let mut r = BigEndian(content);
+    let code = r.u32()?;
+    let mime = String::from_utf8_lossy(r.bytes()?).into_owned();
+    let description = String::from_utf8_lossy(r.bytes()?).into_owned();
+    r.take(16)?;
+    let data = r.bytes()?;
+    Some((code, Picture::from_file(mime, description, data.into())))
+}
+
+fn picture_info(file: &mut File, block: &Block) -> Result<Option<PictureInfo>, LayoutError> {
+    /// Reads within the block's remaining length; `None` once a field would overrun it.
+    struct Bounded<'a> {
+        file: &'a mut File,
+        remaining: usize,
+    }
+    impl Bounded<'_> {
+        fn take(&mut self, n: usize) -> io::Result<Option<Vec<u8>>> {
+            if n > self.remaining {
+                return Ok(None);
+            }
+            self.remaining -= n;
+            let mut buf = vec![0; n];
+            self.file.read_exact(&mut buf)?;
+            Ok(Some(buf))
+        }
+        fn u32(&mut self) -> io::Result<Option<u32>> {
+            Ok(self
+                .take(4)?
+                .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]])))
+        }
+        fn field(&mut self) -> io::Result<Option<String>> {
+            let Some(len) = self.u32()? else {
+                return Ok(None);
+            };
+            let bytes = self.take(usize::try_from(len).unwrap_or(usize::MAX))?;
+            Ok(bytes.map(|b| String::from_utf8_lossy(&b).into_owned()))
+        }
+    }
+
+    let Some(kind) = block.picture.and_then(PictureKind::from_code) else {
+        return Ok(None);
+    };
+    file.seek(SeekFrom::Start(block.offset + HEADER as u64 + 4))?;
+    let mut r = Bounded {
+        file,
+        remaining: block.len.saturating_sub(4),
+    };
+    let (Some(mime), Some(description)) = (r.field()?, r.field()?) else {
+        return Ok(None);
+    };
+    if r.take(16)?.is_none() {
+        return Ok(None);
+    }
+    let Some(size) = r.u32()? else {
+        return Ok(None);
+    };
+    if usize::try_from(size).map_or(true, |n| n > r.remaining) {
+        return Ok(None);
+    }
+    Ok(Some(PictureInfo {
+        kind,
+        mime,
+        description,
+        size: u64::from(size),
+    }))
+}
+
+fn encode_picture(kind: PictureKind, picture: &Picture) -> Vec<u8> {
+    let data = picture.data();
+    let info = match crate::picture::sniff_mime(data) {
+        Some("image/png") => PictureInformation::from_png(data).ok(),
+        Some("image/jpeg") => PictureInformation::from_jpeg(data).ok(),
+        _ => None,
+    }
+    .unwrap_or_default();
+    let len = |n: usize| u32::try_from(n).unwrap_or(u32::MAX).to_be_bytes();
+    let mut out = Vec::with_capacity(32 + picture.mime().len() + data.len());
+    out.extend_from_slice(&u32::from(kind.code()).to_be_bytes());
+    out.extend_from_slice(&len(picture.mime().len()));
+    out.extend_from_slice(picture.mime().as_bytes());
+    out.extend_from_slice(&len(picture.description().len()));
+    out.extend_from_slice(picture.description().as_bytes());
+    for n in [info.width, info.height, info.color_depth, info.num_colors] {
+        out.extend_from_slice(&n.to_be_bytes());
+    }
+    out.extend_from_slice(&len(data.len()));
+    out.extend_from_slice(data);
+    out
+}
+
+/// Reads big-endian length-prefixed fields.
+struct BigEndian<'a>(&'a [u8]);
+
+impl<'a> BigEndian<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        if self.0.len() < n {
+            return None;
+        }
+        let (head, tail) = self.0.split_at(n);
+        self.0 = tail;
+        Some(head)
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_be_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    fn bytes(&mut self) -> Option<&'a [u8]> {
+        let len = usize::try_from(self.u32()?).ok()?;
+        self.take(len)
+    }
 }
 
 // ---- Vorbis comments ---------------------------------------------------------------------
@@ -517,6 +763,7 @@ fn entry_field(entry: &[u8]) -> Option<Field> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::picture::PictureInfo;
 
     /// A synthetic FLAC file: blocks as (type, content), then `audio`.
     fn flac(prefix: &[u8], blocks: &[(u8, Vec<u8>)], audio: &[u8]) -> Vec<u8> {
@@ -599,7 +846,6 @@ mod tests {
         TagEdits::new().set(field, [value]).validated().unwrap()
     }
 
-    const PICTURE: u8 = 6;
     const SEEKTABLE: u8 = 3;
 
     #[test]
@@ -847,6 +1093,153 @@ mod tests {
         assert!(matches!(
             write(&truncated.path, &set(Field::Title, "t")),
             Err(TagError::Corrupt { .. })
+        ));
+    }
+
+    fn image(size: usize, seed: u8) -> Picture {
+        let data: Vec<u8> = (0..=250_u8).cycle().take(size).map(|b| b ^ seed).collect();
+        Picture::new("image/jpeg", "", data).unwrap()
+    }
+
+    fn set_pictures(kind: PictureKind, pictures: Vec<Picture>) -> TagEdits {
+        TagEdits::new().set_pictures(kind, pictures)
+    }
+
+    fn streaminfo() -> (u8, Vec<u8>) {
+        (STREAMINFO, vec![0; 34])
+    }
+
+    /// Removing the cover from thousands of files should cost next to nothing: its block
+    /// becomes padding, merged with the padding beside it, and nothing moves.
+    #[test]
+    fn removing_a_cover_turns_its_block_into_padding() {
+        let front = image(5000, 1);
+        let f = Fixture::new(&flac(
+            b"",
+            &[
+                streaminfo(),
+                (VORBIS_COMMENT, comments(&["ALBUM=A"])),
+                (PICTURE, encode_picture(PictureKind::FrontCover, &front)),
+                (PADDING, vec![0; 100]),
+            ],
+            AUDIO,
+        ));
+        let (_, _, audio) = f.inspect();
+        assert_eq!(
+            picture_infos(&f.path),
+            [PictureInfo {
+                kind: PictureKind::FrontCover,
+                mime: "image/jpeg".into(),
+                description: String::new(),
+                size: 5000,
+            }]
+        );
+        let written = write(&f.path, &set_pictures(PictureKind::FrontCover, vec![])).unwrap();
+        assert!(matches!(written, Written::InPlace { .. }), "{written:?}");
+        let (types, entries, audio_after) = f.inspect();
+        assert_eq!(types, [STREAMINFO, VORBIS_COMMENT, PADDING]);
+        assert_eq!(entries, ["ALBUM=A"]);
+        assert_eq!(audio_after, audio, "the audio didn't move");
+        assert!(f.bytes().ends_with(AUDIO));
+        assert!(pictures(&f.path).unwrap().is_empty());
+        assert!(picture_infos(&f.path).is_empty());
+    }
+
+    /// A smaller replacement takes the old block's place; the back cover, between it and
+    /// the padding, isn't touched.
+    #[test]
+    fn a_smaller_cover_replaces_the_old_in_place_and_other_kinds_stay() {
+        let (old, new, back) = (image(5000, 1), image(3000, 2), image(300, 3));
+        let f = Fixture::new(&flac(
+            b"",
+            &[
+                streaminfo(),
+                (VORBIS_COMMENT, comments(&[])),
+                (PICTURE, encode_picture(PictureKind::FrontCover, &old)),
+                (PICTURE, encode_picture(PictureKind::BackCover, &back)),
+                (PADDING, vec![0; 100]),
+            ],
+            AUDIO,
+        ));
+        let (_, _, audio) = f.inspect();
+        let back_block = encode_picture(PictureKind::BackCover, &back);
+        let back_at = f
+            .bytes()
+            .windows(back_block.len())
+            .position(|w| w == back_block);
+        let written = write(
+            &f.path,
+            &set_pictures(PictureKind::FrontCover, vec![new.clone()]),
+        )
+        .unwrap();
+        assert!(matches!(written, Written::InPlace { bytes } if bytes <= 3000 + 8 + 2000 + 64));
+        let (types, _, audio_after) = f.inspect();
+        assert_eq!(
+            types,
+            [
+                STREAMINFO,
+                VORBIS_COMMENT,
+                PICTURE,
+                PADDING,
+                PICTURE,
+                PADDING
+            ]
+        );
+        assert_eq!(audio_after, audio);
+        let after = f.bytes();
+        assert_eq!(
+            after
+                .windows(back_block.len())
+                .position(|w| w == back_block),
+            back_at,
+            "the back cover stays where it was, byte for byte"
+        );
+        assert_eq!(
+            pictures(&f.path).unwrap(),
+            [
+                (PictureKind::FrontCover, new.clone()),
+                (PictureKind::BackCover, back)
+            ]
+        );
+        let again = set_pictures(PictureKind::FrontCover, vec![new]);
+        assert_eq!(write(&f.path, &again).unwrap(), Written::Unchanged);
+    }
+
+    #[test]
+    fn a_cover_too_big_for_the_padding_rewrites_once_with_fresh_padding() {
+        let cover = image(5000, 1);
+        let f = Fixture::new(&flac(
+            b"ID3\x04\x00\x00\x00\x00\x00\x00",
+            &[
+                streaminfo(),
+                (VORBIS_COMMENT, comments(&["ALBUM=A"])),
+                (PADDING, vec![0; 100]),
+            ],
+            AUDIO,
+        ));
+        let edit = TagEdits::new()
+            .set(Field::Album, ["B"])
+            .set_pictures(PictureKind::FrontCover, vec![cover.clone()])
+            .validated()
+            .unwrap();
+        assert_eq!(write(&f.path, &edit).unwrap(), Written::Rewritten);
+        let (types, entries, _) = f.inspect();
+        assert_eq!(types, [STREAMINFO, VORBIS_COMMENT, PICTURE, PADDING]);
+        assert_eq!(entries, ["ALBUM=B"]);
+        assert!(f.bytes().starts_with(b"ID3"), "the ID3v2 prefix is kept");
+        assert!(f.bytes().ends_with(AUDIO));
+        let mut file = File::open(&f.path).unwrap();
+        let layout = read_layout(&mut file).ok().unwrap();
+        assert_eq!(layout.blocks.last().unwrap().len, NEW_PADDING);
+        assert_eq!(
+            pictures(&f.path).unwrap(),
+            [(PictureKind::FrontCover, cover)]
+        );
+        // The next, slightly bigger cover fits in the new padding.
+        let bigger = set_pictures(PictureKind::FrontCover, vec![image(6000, 2)]);
+        assert!(matches!(
+            write(&f.path, &bigger).unwrap(),
+            Written::InPlace { .. }
         ));
     }
 }

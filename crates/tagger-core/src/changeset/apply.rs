@@ -3,8 +3,9 @@
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use super::journal::BatchWriter;
+use super::journal::{BatchWriter, PictureSnapshot};
 use super::{BatchId, FileDiff, Journal, JournalError, Preview};
+use crate::picture::{Picture, PictureKind, PictureRef};
 use crate::store::{TagError, TagStore, WriteNote};
 use crate::tags::{TagEdits, TagKey};
 
@@ -62,6 +63,8 @@ pub enum FileOutcome {
     Conflict {
         /// The fields and custom tags that no longer match the preview's "before" values.
         keys: Vec<TagKey>,
+        /// Likewise for picture kinds.
+        pictures: Vec<PictureKind>,
     },
     /// Not written.
     Failed(TagError),
@@ -93,10 +96,10 @@ impl ApplyReport {
 
 /// Write the changes in `preview`, one file at a time.
 ///
-/// For each file: re-read it and skip it as a [`FileOutcome::Conflict`] if any field it
-/// touches no longer holds the value the preview showed; record its current tags in the
-/// journal (flushed to disk); write it with [`TagStore::write_atomic`]; then record the
-/// tags read back. Files are written one at a time, never in parallel: lofty holds a whole
+/// For each file: re-read it and skip it as a [`FileOutcome::Conflict`] if any field or
+/// picture kind it touches no longer holds what the preview showed; record its current
+/// tags in the journal (flushed to disk), saving the pictures about to be replaced; write
+/// it with [`TagStore::write_atomic`]; then record the tags read back. Files are written one at a time, never in parallel: lofty holds a whole
 /// WAV file in memory while writing it.
 pub fn apply(
     preview: &Preview,
@@ -150,6 +153,14 @@ pub fn apply_with_progress(
     report
 }
 
+fn refs_of(pictures: &[(PictureKind, Picture)], kind: PictureKind) -> Vec<PictureRef> {
+    pictures
+        .iter()
+        .filter(|(k, _)| *k == kind)
+        .map(|(_, p)| p.to_ref())
+        .collect()
+}
+
 fn apply_file(
     diff: &FileDiff,
     store: &impl TagStore,
@@ -163,32 +174,66 @@ fn apply_file(
         Ok(current) => current,
         Err(error) => return Ok(FileOutcome::Failed(error)),
     };
-    let stale: Vec<TagKey> = diff
+    let pictures = if diff.pictures.is_empty() {
+        Vec::new()
+    } else {
+        match store.read_pictures(path) {
+            Ok(pictures) => pictures,
+            Err(error) => return Ok(FileOutcome::Failed(error)),
+        }
+    };
+    let changed = |kind: PictureKind| diff.pictures.iter().any(|d| d.kind == kind);
+    let pictures: Vec<_> = pictures.into_iter().filter(|(k, _)| changed(*k)).collect();
+    let keys: Vec<TagKey> = diff
         .fields
         .iter()
         .filter(|d| current.values(&d.key) != d.before)
         .map(|d| d.key.clone())
         .collect();
-    if !stale.is_empty() {
-        return Ok(FileOutcome::Conflict { keys: stale });
+    let stale_pictures: Vec<PictureKind> = diff
+        .pictures
+        .iter()
+        .filter(|d| refs_of(&pictures, d.kind) != d.before)
+        .map(|d| d.kind)
+        .collect();
+    if !keys.is_empty() || !stale_pictures.is_empty() {
+        return Ok(FileOutcome::Conflict {
+            keys,
+            pictures: stale_pictures,
+        });
     }
 
     let writer = match batch {
         Some(writer) => writer,
         None => batch.insert(journal.begin(options.label.as_deref(), options.undoes.as_ref())?),
     };
-    writer.before(path, &current, &diff.fields)?;
+    writer.before(path, &current, &diff.fields, &pictures, &diff.pictures)?;
 
     let mut edits = TagEdits::new();
     for d in &diff.fields {
         edits.insert_key(d.key.clone(), d.after.clone());
     }
+    for d in &diff.pictures {
+        edits.insert_pictures(d.kind, d.after.clone());
+    }
     match store.write_atomic(path, &edits, options.preserve_mtime) {
         Ok(outcome) => {
             // If the file can't be read back, the journal keeps only the intended changes,
             // which is what undo falls back to.
-            if let Ok(after) = store.read(path) {
-                writer.after(path, &after)?;
+            let read_back = store.read(path).and_then(|after| {
+                if diff.pictures.is_empty() {
+                    return Ok((after, PictureSnapshot::new()));
+                }
+                let pictures = store.read_pictures(path)?;
+                let snapshot = diff
+                    .pictures
+                    .iter()
+                    .map(|d| (d.kind, refs_of(&pictures, d.kind)))
+                    .collect();
+                Ok((after, snapshot))
+            });
+            if let Ok((after, pictures)) = read_back {
+                writer.after(path, &after, pictures)?;
             }
             Ok(FileOutcome::Applied {
                 notes: outcome.notes,

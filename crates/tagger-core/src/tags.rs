@@ -6,6 +6,7 @@ use std::fmt;
 use crate::date::PartialDate;
 use crate::field::{Field, FieldKind};
 use crate::mbid::Mbid;
+use crate::picture::{Picture, PictureKind};
 
 /// The tags of one file, keyed by canonical field.
 ///
@@ -155,6 +156,7 @@ fn parse_flag(value: &str) -> Option<bool> {
 pub struct TagEdits {
     changes: BTreeMap<Field, Vec<String>>,
     custom: BTreeMap<CustomKey, Vec<String>>,
+    pictures: BTreeMap<PictureKind, Vec<Picture>>,
 }
 
 impl TagEdits {
@@ -198,10 +200,26 @@ impl TagEdits {
         self
     }
 
+    /// Replace every picture of one kind. An empty list removes them.
+    #[must_use]
+    pub fn set_pictures(mut self, kind: PictureKind, pictures: Vec<Picture>) -> Self {
+        self.pictures.insert(kind, pictures);
+        self
+    }
+
     /// Whether there are no changes.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.changes.is_empty() && self.custom.is_empty()
+        self.changes.is_empty() && self.custom.is_empty() && self.pictures.is_empty()
+    }
+
+    /// The picture changes, by kind. An empty slice means "remove".
+    pub fn pictures(&self) -> impl Iterator<Item = (PictureKind, &[Picture])> {
+        self.pictures.iter().map(|(k, p)| (*k, p.as_slice()))
+    }
+
+    pub(crate) fn insert_pictures(&mut self, kind: PictureKind, pictures: Vec<Picture>) {
+        self.pictures.insert(kind, pictures);
     }
 
     /// The field changes, in field order. An empty slice means "remove".
@@ -260,6 +278,8 @@ impl TagEdits {
                 .collect::<Result<_, _>>()?;
             out.custom.insert(key.clone(), values);
         }
+        // Pictures are checked when they're made.
+        out.pictures.clone_from(&self.pictures);
         Ok(out)
     }
 

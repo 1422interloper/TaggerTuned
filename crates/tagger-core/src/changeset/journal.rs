@@ -20,9 +20,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use super::preview::FieldDiff;
+use super::pictures::{self, PictureStore};
+use super::preview::{FieldDiff, PictureDiff};
 use super::{Changeset, Source};
 use crate::encoding::{EncodedPath, parse_field};
+use crate::picture::{Picture, PictureKind, PictureRef};
 use crate::store::{FileTags, TagError, TagStore};
 use crate::tags::{CustomKey, TagKey};
 
@@ -74,6 +76,11 @@ pub struct UndoPlan {
     /// Fields (and custom tags) changed again since the batch. They're left alone rather
     /// than overwritten.
     pub conflicts: Vec<(PathBuf, Vec<TagKey>)>,
+    /// Picture kinds changed again since the batch, likewise left alone.
+    pub picture_conflicts: Vec<(PathBuf, Vec<PictureKind>)>,
+    /// Pictures that can't be restored because their saved copies are missing or damaged
+    /// (see [`Journal`]'s picture store).
+    pub lost_pictures: Vec<(PathBuf, PictureKind)>,
     /// Files that couldn't be read.
     pub unreadable: Vec<(PathBuf, TagError)>,
     /// Set if the batch was already undone.
@@ -118,18 +125,26 @@ enum Record {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         undoes: Option<String>,
     },
-    /// Written before a file is touched.
+    /// Written before a file is touched. Pictures are recorded only for the kinds being
+    /// changed (an empty list: the file had none), and their bytes saved first.
     Before {
         #[serde(flatten)]
         path: EncodedPath,
         tags: BTreeMap<String, Vec<String>>,
         changes: BTreeMap<String, Vec<String>>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        pictures: PictureSnapshot,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        picture_changes: PictureSnapshot,
     },
-    /// Written once the file has been replaced: its tags read back.
+    /// Written once the file has been replaced: its tags read back, and its pictures of
+    /// the kinds changed.
     After {
         #[serde(flatten)]
         path: EncodedPath,
         tags: BTreeMap<String, Vec<String>>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        pictures: PictureSnapshot,
     },
     /// Appended when a later batch undoes this one.
     Undone { by: String },
@@ -214,6 +229,7 @@ pub(super) struct BatchWriter {
     id: BatchId,
     path: PathBuf,
     file: File,
+    pictures: PictureStore,
 }
 
 impl BatchWriter {
@@ -230,13 +246,32 @@ impl BatchWriter {
             .map_err(io_err(&self.path))
     }
 
-    /// Record a file's state before it's written, and what's about to change.
+    /// Record a file's state before it's written, and what's about to change. `pictures`
+    /// are the file's current pictures of the kinds in `picture_changes`; their bytes are
+    /// saved to the picture store first.
     pub(super) fn before(
         &mut self,
         path: &Path,
         tags: &FileTags,
         changes: &[FieldDiff],
+        pictures: &[(PictureKind, Picture)],
+        picture_changes: &[PictureDiff],
     ) -> Result<(), JournalError> {
+        let mut before = PictureSnapshot::new();
+        for d in picture_changes {
+            before.insert(d.kind, Vec::new());
+        }
+        for (kind, picture) in pictures {
+            if let Some(refs) = before.get_mut(kind) {
+                let dir = self
+                    .path
+                    .parent()
+                    .unwrap_or(Path::new(""))
+                    .join(pictures::DIR);
+                self.pictures.put(picture).map_err(io_err(&dir))?;
+                refs.push(picture.to_ref());
+            }
+        }
         self.append(&Record::Before {
             path: EncodedPath::new(path),
             tags: encode_snapshot(&snapshot(tags)),
@@ -244,20 +279,35 @@ impl BatchWriter {
                 .iter()
                 .map(|d| (encode_key(&d.key), d.after.clone()))
                 .collect(),
+            pictures: before,
+            picture_changes: picture_changes
+                .iter()
+                .map(|d| (d.kind, d.after.iter().map(Picture::to_ref).collect()))
+                .collect(),
         })
     }
 
-    /// Record a file's tags as read back after the write.
-    pub(super) fn after(&mut self, path: &Path, tags: &FileTags) -> Result<(), JournalError> {
+    /// Record a file's tags as read back after the write, and its pictures of the kinds
+    /// that were changed.
+    pub(super) fn after(
+        &mut self,
+        path: &Path,
+        tags: &FileTags,
+        pictures: PictureSnapshot,
+    ) -> Result<(), JournalError> {
         self.append(&Record::After {
             path: EncodedPath::new(path),
             tags: encode_snapshot(&snapshot(tags)),
+            pictures,
         })
     }
 }
 
 /// A file's values by field and custom tag, as the journal records them.
 type Snapshot = BTreeMap<TagKey, Vec<String>>;
+
+/// A file's pictures of some kinds, as the journal records them.
+pub(super) type PictureSnapshot = BTreeMap<PictureKind, Vec<PictureRef>>;
 
 fn snapshot(tags: &FileTags) -> Snapshot {
     tags.tags
@@ -313,9 +363,55 @@ fn set(snapshot: &mut Snapshot, key: TagKey, values: Vec<String>) {
 /// A batch file, parsed.
 struct Batch {
     summary: BatchSummary,
-    /// Per file, in the order written: tags before, intended changes, tags after (if the
-    /// write completed).
-    files: Vec<(PathBuf, Snapshot, Snapshot)>,
+    /// Per file, in the order written.
+    files: Vec<FileRecord>,
+}
+
+/// One file's record in a batch: its state before, and after (as read back, or as
+/// intended if the write's outcome wasn't recorded).
+struct FileRecord {
+    path: PathBuf,
+    before: Snapshot,
+    after: Snapshot,
+    pictures_before: PictureSnapshot,
+    pictures_after: PictureSnapshot,
+}
+
+/// A record being assembled while a batch file is read.
+struct Pending {
+    path: PathBuf,
+    before: Snapshot,
+    intended: Snapshot,
+    after: Option<Snapshot>,
+    pictures_before: PictureSnapshot,
+    pictures_intended: PictureSnapshot,
+    pictures_after: Option<PictureSnapshot>,
+}
+
+impl Pending {
+    /// From a `before` record: the state before, and the intended state after.
+    fn new(
+        path: EncodedPath,
+        tags: BTreeMap<String, Vec<String>>,
+        changes: BTreeMap<String, Vec<String>>,
+        pictures: PictureSnapshot,
+        picture_changes: PictureSnapshot,
+    ) -> Result<Self, String> {
+        let before = decode_snapshot(tags)?;
+        let mut intended = before.clone();
+        for (name, values) in changes {
+            set(&mut intended, decode_key(&name)?, values);
+        }
+        Ok(Self {
+            path: path.decode()?,
+            before,
+            intended,
+            after: None,
+            pictures_before: pictures,
+            pictures_intended: picture_changes,
+            pictures_after: None,
+        })
+    }
 }
 
 impl Journal {
@@ -354,7 +450,12 @@ impl Journal {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(io_err(&path)(e)),
             };
-            let mut writer = BatchWriter { id, path, file };
+            let mut writer = BatchWriter {
+                id,
+                path,
+                file,
+                pictures: PictureStore::new(&self.dir),
+            };
             let created = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -421,10 +522,20 @@ impl Journal {
             batch: id.clone(),
             changes: Changeset::new(),
             conflicts: Vec::new(),
+            picture_conflicts: Vec::new(),
+            lost_pictures: Vec::new(),
             unreadable: Vec::new(),
             already_undone_by: batch.summary.undone_by,
         };
-        for (path, before, after) in batch.files {
+        let saved = PictureStore::new(&self.dir);
+        for record in batch.files {
+            let FileRecord {
+                path,
+                before,
+                after,
+                pictures_before,
+                pictures_after,
+            } = record;
             let current = match store.read(&path) {
                 Ok(current) => snapshot(&current),
                 Err(error) => {
@@ -432,6 +543,23 @@ impl Journal {
                     continue;
                 }
             };
+            if !pictures_before.is_empty() || !pictures_after.is_empty() {
+                let current = match store.read_pictures(&path) {
+                    Ok(current) => current,
+                    Err(error) => {
+                        plan.unreadable.push((path, error));
+                        continue;
+                    }
+                };
+                undo_pictures(
+                    &mut plan,
+                    &path,
+                    &saved,
+                    &pictures_before,
+                    &pictures_after,
+                    &current,
+                );
+            }
             let keys: BTreeSet<&TagKey> = before.keys().chain(after.keys()).collect();
             let get = |s: &Snapshot, key: &TagKey| s.get(key).cloned().unwrap_or_default();
             let mut conflicts = Vec::new();
@@ -496,7 +624,7 @@ impl Journal {
 
         // Per path: tags before, and tags after (recorded, or reconstructed from the
         // intended changes when the write's outcome wasn't recorded).
-        let mut files: Vec<(PathBuf, Snapshot, Option<Snapshot>, Snapshot)> = Vec::new();
+        let mut files: Vec<Pending> = Vec::new();
         for (i, record) in records {
             let line = i + 1;
             match record {
@@ -504,28 +632,26 @@ impl Journal {
                     path,
                     tags,
                     changes,
+                    pictures,
+                    picture_changes,
+                } => files.push(
+                    Pending::new(path, tags, changes, pictures, picture_changes)
+                        .map_err(|m| corrupt(line, m))?,
+                ),
+                Record::After {
+                    path,
+                    tags,
+                    pictures,
                 } => {
-                    let path = path.decode().map_err(|m| corrupt(line, m))?;
-                    let before = decode_snapshot(tags).map_err(|m| corrupt(line, m))?;
-                    let mut intended = before.clone();
-                    for (name, values) in changes {
-                        set(
-                            &mut intended,
-                            decode_key(&name).map_err(|m| corrupt(line, m))?,
-                            values,
-                        );
-                    }
-                    files.push((path, before, None, intended));
-                }
-                Record::After { path, tags } => {
                     let path = path.decode().map_err(|m| corrupt(line, m))?;
                     let after = decode_snapshot(tags).map_err(|m| corrupt(line, m))?;
                     let entry = files
                         .iter_mut()
                         .rev()
-                        .find(|(p, _, done, _)| *p == path && done.is_none())
+                        .find(|p| p.path == path && p.after.is_none())
                         .ok_or_else(|| corrupt(line, "result without a prior record".into()))?;
-                    entry.2 = Some(after);
+                    entry.after = Some(after);
+                    entry.pictures_after = Some(pictures);
                 }
                 Record::Undone { by } => summary.undone_by = Some(parse_id(line, by)?),
                 Record::Batch { .. } => return Err(corrupt(line, "second batch header".into())),
@@ -534,16 +660,65 @@ impl Journal {
 
         let files = files
             .into_iter()
-            .map(|(path, before, after, intended)| {
-                if after.is_some() {
+            .map(|p| {
+                if p.after.is_some() {
                     summary.files += 1;
                 } else {
                     summary.interrupted += 1;
                 }
-                (path, before, after.unwrap_or(intended))
+                FileRecord {
+                    path: p.path,
+                    before: p.before,
+                    after: p.after.unwrap_or(p.intended),
+                    pictures_before: p.pictures_before,
+                    pictures_after: p.pictures_after.unwrap_or(p.pictures_intended),
+                }
             })
             .collect();
         Ok(Batch { summary, files })
+    }
+}
+
+/// Add to `plan` what restoring a file's pictures takes: for each kind the batch changed,
+/// put back the saved pictures if the file still holds what the batch wrote.
+fn undo_pictures(
+    plan: &mut UndoPlan,
+    path: &Path,
+    saved: &PictureStore,
+    before: &PictureSnapshot,
+    after: &PictureSnapshot,
+    current: &[(PictureKind, Picture)],
+) {
+    let kinds: BTreeSet<PictureKind> = before.keys().chain(after.keys()).copied().collect();
+    let mut conflicts = Vec::new();
+    for kind in kinds {
+        let empty = Vec::new();
+        let (old, new) = (
+            before.get(&kind).unwrap_or(&empty),
+            after.get(&kind).unwrap_or(&empty),
+        );
+        if old == new {
+            continue;
+        }
+        let now: Vec<PictureRef> = current
+            .iter()
+            .filter(|(k, _)| *k == kind)
+            .map(|(_, p)| p.to_ref())
+            .collect();
+        if now == *new {
+            match old.iter().map(|r| saved.get(r)).collect::<Option<Vec<_>>>() {
+                Some(pictures) => {
+                    plan.changes
+                        .set_pictures(path, kind, pictures, Source::Undo);
+                }
+                None => plan.lost_pictures.push((path.to_owned(), kind)),
+            }
+        } else if now != *old {
+            conflicts.push(kind);
+        }
+    }
+    if !conflicts.is_empty() {
+        plan.picture_conflicts.push((path.to_owned(), conflicts));
     }
 }
 

@@ -7,7 +7,7 @@ use std::ops::ControlFlow;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use common::{Scratch, TempDir, entries};
+use common::{Scratch, TempDir, entries, png};
 use lofty::config::WriteOptions;
 use lofty::iff::wav::RiffInfoList;
 use lofty::tag::TagExt;
@@ -15,7 +15,7 @@ use tagger_core::changeset::{
     ApplyOptions, BatchId, Changeset, FileOutcome, Journal, Source, apply, apply_with_progress,
 };
 use tagger_core::store::{LoftyStore, TagStore};
-use tagger_core::{CustomKey, Field, TagEdits, TagKey};
+use tagger_core::{CustomKey, Field, Picture, PictureKind, TagEdits, TagKey};
 
 fn tag(path: &Path, edits: &TagEdits) {
     LoftyStore.write(path, edits).unwrap();
@@ -119,7 +119,7 @@ fn a_file_changed_after_the_preview_is_skipped_not_overwritten() {
     let report = apply(&preview, &LoftyStore, &journal, &ApplyOptions::default());
     assert!(matches!(
         &report.files[0].1,
-        FileOutcome::Conflict { keys } if keys == &[Field::Album.into()]
+        FileOutcome::Conflict { keys, pictures } if keys == &[Field::Album.into()] && pictures.is_empty()
     ));
     assert!(report.batch.is_none());
     assert!(entries(&journal_dir.0).is_empty(), "nothing journaled");
@@ -333,4 +333,152 @@ fn custom_tags_are_removed_and_restored_by_undo() {
     let custom = LoftyStore.read(&flac.file).unwrap().custom();
     assert_eq!(custom.get(&uploader), Some(&vec!["someone".to_owned()]));
     assert_eq!(custom.get(&source), Some(&vec!["WEB".to_owned()]));
+}
+
+fn front_cover(path: &Path) -> Vec<Picture> {
+    LoftyStore
+        .read_pictures(path)
+        .unwrap()
+        .into_iter()
+        .filter(|(kind, _)| *kind == PictureKind::FrontCover)
+        .map(|(_, p)| p)
+        .collect()
+}
+
+/// Replacing an album's covers saves the old cover once, and undo puts it back, byte for
+/// byte, in every file.
+#[test]
+fn replaced_covers_come_back_on_undo() {
+    let old = Picture::from_image("", png(500, 500, 4000)).unwrap();
+    let new = Picture::from_image("", png(1200, 1200, 9000)).unwrap();
+    let tracks = [
+        Scratch::copy_of("silence.flac"),
+        Scratch::copy_of("silence.mp3"),
+        Scratch::copy_of("silence.m4a"),
+    ];
+    for t in &tracks {
+        tag(
+            &t.file,
+            &TagEdits::new().set_pictures(PictureKind::FrontCover, vec![old.clone()]),
+        );
+    }
+    let journal_dir = TempDir::new();
+    let journal = Journal::open(&journal_dir.0).unwrap();
+
+    let mut changes = Changeset::new();
+    for t in &tracks {
+        changes.set_pictures(
+            &t.file,
+            PictureKind::FrontCover,
+            vec![new.clone()],
+            Source::MusicBrainz,
+        );
+    }
+    let preview = changes.preview(&LoftyStore);
+    assert_eq!(preview.change_count(), 3, "{preview}");
+    assert!(
+        preview
+            .to_string()
+            .contains("front cover: image/png, 4 KiB → image/png, 9 KiB"),
+        "{preview}"
+    );
+    let report = apply(&preview, &LoftyStore, &journal, &ApplyOptions::default());
+    assert_eq!(report.applied(), 3, "{:?}", report.files);
+    for t in &tracks {
+        assert_eq!(front_cover(&t.file), std::slice::from_ref(&new));
+    }
+    assert_eq!(
+        entries(&journal_dir.0.join("pictures")),
+        [old.hash().to_string()],
+        "the old cover is saved once for the whole album"
+    );
+
+    let plan = journal
+        .undo_plan(report.batch.as_ref().unwrap(), &LoftyStore)
+        .unwrap();
+    assert!(plan.picture_conflicts.is_empty() && plan.lost_pictures.is_empty());
+    let undo = apply(
+        &plan.changes.preview(&LoftyStore),
+        &LoftyStore,
+        &journal,
+        &ApplyOptions {
+            undoes: report.batch.clone(),
+            ..ApplyOptions::default()
+        },
+    );
+    assert_eq!(undo.applied(), 3);
+    for t in &tracks {
+        let restored = front_cover(&t.file);
+        assert_eq!(restored, std::slice::from_ref(&old));
+        assert_eq!(restored[0].data(), old.data());
+    }
+}
+
+/// A cover changed again after the batch is a conflict, not overwritten; a removed cover
+/// whose saved copy has gone can't be restored, and says so.
+#[test]
+fn cover_conflicts_and_lost_copies_are_reported() {
+    let old = Picture::from_image("", png(300, 300, 1000)).unwrap();
+    let other = Picture::from_image("", png(400, 400, 1000)).unwrap();
+    let (a, b) = (
+        Scratch::copy_of("silence.flac"),
+        Scratch::copy_of("silence.flac"),
+    );
+    for t in [&a, &b] {
+        tag(
+            &t.file,
+            &TagEdits::new().set_pictures(PictureKind::FrontCover, vec![old.clone()]),
+        );
+    }
+    let journal_dir = TempDir::new();
+    let journal = Journal::open(&journal_dir.0).unwrap();
+    let mut changes = Changeset::new();
+    changes
+        .remove_pictures(&a.file, PictureKind::FrontCover, Source::Assistant)
+        .remove_pictures(&b.file, PictureKind::FrontCover, Source::Assistant);
+    let preview = changes.preview(&LoftyStore);
+
+    // Someone changes b's cover between the preview and applying it.
+    tag(
+        &b.file,
+        &TagEdits::new().set_pictures(PictureKind::FrontCover, vec![other.clone()]),
+    );
+    let report = apply(&preview, &LoftyStore, &journal, &ApplyOptions::default());
+    assert_eq!(report.applied(), 1);
+    let outcome = &report.files.iter().find(|(p, _)| *p == b.file).unwrap().1;
+    assert!(
+        matches!(
+            outcome,
+            FileOutcome::Conflict { pictures, .. } if pictures == &[PictureKind::FrontCover]
+        ),
+        "{outcome:?}"
+    );
+    assert!(front_cover(&a.file).is_empty());
+    assert_eq!(front_cover(&b.file), std::slice::from_ref(&other));
+
+    let batch = report.batch.unwrap();
+    // Now a gets a cover again, so undoing the removal would overwrite it.
+    tag(
+        &a.file,
+        &TagEdits::new().set_pictures(PictureKind::FrontCover, vec![other.clone()]),
+    );
+    let plan = journal.undo_plan(&batch, &LoftyStore).unwrap();
+    assert!(plan.changes.is_empty());
+    assert_eq!(
+        plan.picture_conflicts,
+        [(a.file.clone(), vec![PictureKind::FrontCover])]
+    );
+
+    // With a's cover gone again but the saved copy deleted, nothing can be restored.
+    tag(
+        &a.file,
+        &TagEdits::new().set_pictures(PictureKind::FrontCover, vec![]),
+    );
+    fs::remove_dir_all(journal_dir.0.join("pictures")).unwrap();
+    let plan = journal.undo_plan(&batch, &LoftyStore).unwrap();
+    assert!(plan.changes.is_empty());
+    assert_eq!(
+        plan.lost_pictures,
+        [(a.file.clone(), PictureKind::FrontCover)]
+    );
 }

@@ -19,24 +19,26 @@ use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
 use lofty::file::{AudioFile, FileType};
 use lofty::flac::FlacFile;
 use lofty::id3::v1::Id3v1Tag;
-use lofty::id3::v2::{Id3v2Tag, Id3v2Version};
+use lofty::id3::v2::{Frame, Id3v2Tag, Id3v2Version};
 use lofty::iff::aiff::AiffFile;
 use lofty::iff::wav::{RiffInfoList, WavFile};
-use lofty::mp4::Mp4File;
+use lofty::mp4::{Ilst, Mp4File};
 use lofty::mpeg::MpegFile;
 use lofty::musepack::MpcFile;
+use lofty::ogg::OggPictureStorage;
 use lofty::ogg::tag::VorbisComments;
 use lofty::ogg::{OpusFile, SpeexFile, VorbisFile};
 use lofty::probe::Probe;
-use lofty::tag::{TagExt, TagType};
+use lofty::tag::{ItemValue, TagExt, TagType};
 use lofty::wavpack::WavPackFile;
 
 use super::flac;
 use super::raw::{self, RawEntry};
 use super::{
     AudioFormat, Container, FileTags, TagError, TagStore, Unsupported, WriteNote, WriteOutcome,
-    apply,
+    apply, picture_support, prepare_pictures, write_target,
 };
+use crate::picture::{Picture, PictureInfo, PictureKind};
 use crate::tags::{TagEdits, TagSet};
 
 /// Reads and writes tags in files on disk.
@@ -181,6 +183,7 @@ impl Sources {
             source: None,
             tags: TagSet::new(),
             unmapped: Vec::new(),
+            pictures: Vec::new(),
             partial: false,
         };
         for found in self.0 {
@@ -194,20 +197,6 @@ impl Sources {
             }
         }
         file
-    }
-}
-
-/// The container a write goes to for each format.
-fn write_target(format: AudioFormat) -> Container {
-    match format {
-        AudioFormat::Mpeg | AudioFormat::Aac | AudioFormat::Wav | AudioFormat::Aiff => {
-            Container::Id3v2 { version: 4 }
-        }
-        AudioFormat::Mp4 => Container::Mp4Ilst,
-        AudioFormat::Flac | AudioFormat::Vorbis | AudioFormat::Opus | AudioFormat::Speex => {
-            Container::VorbisComments
-        }
-        AudioFormat::Ape | AudioFormat::WavPack | AudioFormat::Musepack => Container::Ape,
     }
 }
 
@@ -227,34 +216,50 @@ where
     result.map_err(|e| TagError::from_lofty(path, &e))
 }
 
-/// Read with a given lofty parsing mode.
-fn read_with(path: &Path, mode: ParsingMode) -> Result<FileTags, TagError> {
+/// How much of a file's pictures to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pictures {
+    /// Enough to list them in [`FileTags::pictures`].
+    Listed,
+    /// Their bytes too.
+    Full,
+}
+
+type Embedded = Vec<(PictureKind, Picture)>;
+
+/// Read with a given lofty parsing mode: the tags, and the pictures in the container the
+/// format keeps them in (empty when only listing a FLAC file's).
+fn read_with(
+    path: &Path,
+    mode: ParsingMode,
+    want: Pictures,
+) -> Result<(FileTags, Embedded), TagError> {
     let (format, mut reader) = open(path)?;
-    // Pictures are skipped for speed, except where an ID3v2 tag sits in front of a fallback
-    // container: TagLib counts a picture-only ID3v2 tag as non-empty, and so must we.
-    let cover_art = matches!(
-        format,
-        AudioFormat::Mpeg | AudioFormat::Aac | AudioFormat::Wav
-    );
-    let opts = read_options(cover_art).parsing_mode(mode);
+    // A FLAC file's picture blocks are read by our own code, which can list them without
+    // reading the images. In other formats the pictures sit among the tags.
+    let opts = read_options(format != AudioFormat::Flac).parsing_mode(mode);
     let r = &mut reader;
     let mut sources = Sources::default();
+    let mut found = Embedded::new();
     match format {
         AudioFormat::Mpeg => {
             let f = lofty_op(path, MpegFile::read_from(r, opts))?;
             sources.id3v2(f.id3v2());
             sources.ape(f.ape());
             sources.id3v1(f.id3v1());
+            found = id3_pictures(f.id3v2());
         }
         AudioFormat::Aac => {
             let f = lofty_op(path, AacFile::read_from(r, opts))?;
             sources.id3v2(f.id3v2());
             sources.id3v1(f.id3v1());
+            found = id3_pictures(f.id3v2());
         }
         AudioFormat::Mp4 => {
             let f = lofty_op(path, Mp4File::read_from(r, opts))?;
             if let Some(tag) = f.ilst() {
                 sources.push(Container::Mp4Ilst, raw::ilst(tag), !tag.is_empty());
+                found = mp4_pictures(tag);
             }
         }
         AudioFormat::Flac => {
@@ -265,60 +270,147 @@ fn read_with(path: &Path, mode: ParsingMode) -> Result<FileTags, TagError> {
         AudioFormat::Vorbis => {
             let f = lofty_op(path, VorbisFile::read_from(r, opts))?;
             sources.vorbis(Some(f.vorbis_comments()));
+            found = ogg_pictures(f.vorbis_comments());
         }
         AudioFormat::Opus => {
             let f = lofty_op(path, OpusFile::read_from(r, opts))?;
             sources.vorbis(Some(f.vorbis_comments()));
+            found = ogg_pictures(f.vorbis_comments());
         }
         AudioFormat::Speex => {
             let f = lofty_op(path, SpeexFile::read_from(r, opts))?;
             sources.vorbis(Some(f.vorbis_comments()));
+            found = ogg_pictures(f.vorbis_comments());
         }
         AudioFormat::Wav => {
             let f = lofty_op(path, WavFile::read_from(r, opts))?;
             sources.id3v2(f.id3v2());
             sources.riff_info(f.riff_info());
+            found = id3_pictures(f.id3v2());
         }
         AudioFormat::Aiff => {
             let f = lofty_op(path, AiffFile::read_from(r, opts))?;
             sources.id3v2(f.id3v2());
+            found = id3_pictures(f.id3v2());
         }
         AudioFormat::Ape => {
             let f = lofty_op(path, ApeFile::read_from(r, opts))?;
             sources.ape(f.ape());
             sources.id3v2_unread(f.id3v2());
             sources.id3v1(f.id3v1());
+            found = ape_pictures(f.ape());
         }
         AudioFormat::WavPack => {
             let f = lofty_op(path, WavPackFile::read_from(r, opts))?;
             sources.ape(f.ape());
             sources.id3v1(f.id3v1());
+            found = ape_pictures(f.ape());
         }
         AudioFormat::Musepack => {
             let f = lofty_op(path, MpcFile::read_from(r, opts))?;
             sources.ape(f.ape());
             sources.id3v2_unread(f.id3v2());
             sources.id3v1(f.id3v1());
+            found = ape_pictures(f.ape());
         }
     }
-    Ok(sources.into_file_tags(format))
+    drop(reader);
+    let mut file = sources.into_file_tags(format);
+    if format == AudioFormat::Flac {
+        match want {
+            Pictures::Listed => file.pictures = flac::picture_infos(path),
+            Pictures::Full => found = flac::pictures(path)?,
+        }
+    }
+    if file.pictures.is_empty() {
+        file.pictures = found
+            .iter()
+            .map(|(kind, p)| PictureInfo {
+                kind: *kind,
+                mime: p.mime().to_owned(),
+                description: p.description().to_owned(),
+                size: p.data().len() as u64,
+            })
+            .collect();
+    }
+    Ok((file, found))
+}
+
+/// Read, falling back to skipping malformed frames: lofty's default mode rejects the whole
+/// file over one (an ID3v2 date frame holding "unknown", say), and this way the file can
+/// still be listed and its problems reported.
+fn read_lenient(path: &Path, want: Pictures) -> Result<(FileTags, Embedded), TagError> {
+    match read_with(path, ParsingMode::BestAttempt, want) {
+        Err(err @ TagError::Corrupt { .. }) => match read_with(path, ParsingMode::Relaxed, want) {
+            Ok((mut file, found)) => {
+                file.partial = true;
+                Ok((file, found))
+            }
+            Err(_) => Err(err),
+        },
+        result => result,
+    }
+}
+
+fn id3_pictures(tag: Option<&Id3v2Tag>) -> Embedded {
+    tag.into_iter()
+        .flat_map(|tag| tag.iter())
+        .filter_map(|frame| match frame {
+            Frame::Picture(f) => apply::from_lofty(&f.picture),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ogg_pictures(tag: &VorbisComments) -> Embedded {
+    tag.pictures()
+        .iter()
+        .filter_map(|(p, _)| apply::from_lofty(p))
+        .collect()
+}
+
+/// `covr` pictures have no kind or description; they're read as front covers.
+fn mp4_pictures(tag: &Ilst) -> Embedded {
+    tag.pictures()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            let mime = p.mime_type().map(|m| m.as_str().to_owned());
+            let picture =
+                Picture::from_file(mime.unwrap_or_default(), String::new(), p.data().into());
+            (PictureKind::FrontCover, picture)
+        })
+        .collect()
+}
+
+/// Binary items under a picture key, holding `description NUL image`.
+fn ape_pictures(tag: Option<&ApeTag>) -> Embedded {
+    tag.into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let kind = apply::ape_picture_kind(item.key())?;
+            let ItemValue::Binary(bytes) = item.value() else {
+                return None;
+            };
+            let split = bytes.iter().position(|&b| b == 0)?;
+            let data = &bytes[split + 1..];
+            let description = String::from_utf8_lossy(&bytes[..split]).into_owned();
+            let mime = crate::picture::sniff_mime(data).unwrap_or_default();
+            Some((
+                kind,
+                Picture::from_file(mime.to_owned(), description, data.into()),
+            ))
+        })
+        .collect()
 }
 
 impl TagStore for LoftyStore {
     fn read(&self, path: &Path) -> Result<FileTags, TagError> {
-        // lofty's default mode rejects the whole file over one malformed frame (an ID3v2
-        // date frame holding "unknown", say). Fall back to skipping such frames, so the
-        // file can still be listed and its problems reported.
-        match read_with(path, ParsingMode::BestAttempt) {
-            Err(err @ TagError::Corrupt { .. }) => match read_with(path, ParsingMode::Relaxed) {
-                Ok(mut file) => {
-                    file.partial = true;
-                    Ok(file)
-                }
-                Err(_) => Err(err),
-            },
-            result => result,
-        }
+        read_lenient(path, Pictures::Listed).map(|(file, _)| file)
+    }
+
+    fn read_pictures(&self, path: &Path) -> Result<Vec<(PictureKind, Picture)>, TagError> {
+        read_lenient(path, Pictures::Full).map(|(_, found)| found)
     }
 
     fn write(&self, path: &Path, edits: &TagEdits) -> Result<WriteOutcome, TagError> {
@@ -343,6 +435,17 @@ impl TagStore for LoftyStore {
             });
         }
         edits.widen_number_pairs(&current.tags);
+        for (kind, pictures) in edits.pictures() {
+            picture_support(current.format, kind, pictures).map_err(|reason| {
+                TagError::Unsupported {
+                    path: path.to_owned(),
+                    reason,
+                }
+            })?;
+        }
+        if edits.pictures().next().is_some() {
+            edits = prepare_pictures(current.format, &self.read_pictures(path)?, &edits);
+        }
         let e = &edits;
 
         let (format, reader) = open(path)?;

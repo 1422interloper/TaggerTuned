@@ -13,12 +13,14 @@
 //!    rather than overwritten. Writes are crash-safe ([`TagStore::write_atomic`]) and
 //!    recorded in a [`Journal`] before they happen.
 //! 4. [`Journal::undo_plan`] turns a past batch back into a changeset that restores the
-//!    old values, which goes through the same preview and apply steps.
+//!    old values, which goes through the same preview and apply steps. Pictures a batch
+//!    replaced or removed are kept in the journal's picture store, so they come back too.
 //!
 //! [`TagStore::write_atomic`]: crate::store::TagStore::write_atomic
 
 mod apply;
 mod journal;
+mod pictures;
 mod preview;
 
 use std::collections::BTreeMap;
@@ -26,8 +28,9 @@ use std::path::{Path, PathBuf};
 
 pub use apply::{ApplyOptions, ApplyReport, FileOutcome, Progress, apply, apply_with_progress};
 pub use journal::{BatchId, BatchSummary, InvalidBatchId, Journal, JournalError, UndoPlan};
-pub use preview::{FieldDiff, FileDiff, FilePreview, Preview};
+pub use preview::{FieldDiff, FileDiff, FilePreview, PictureDiff, Preview};
 
+use crate::picture::{Picture, PictureKind};
 use crate::store::TagStore;
 use crate::tags::{TagEdits, TagKey};
 
@@ -55,11 +58,37 @@ pub struct Change {
     pub source: Source,
 }
 
+/// One proposed change to the pictures of one kind: new pictures, or none to remove them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PictureChange {
+    /// The new pictures, in order. Empty means "remove every picture of this kind".
+    pub pictures: Vec<Picture>,
+    /// Who proposed it.
+    pub source: Source,
+}
+
+/// The proposals for one file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Proposals {
+    fields: BTreeMap<TagKey, Change>,
+    pictures: BTreeMap<PictureKind, PictureChange>,
+}
+
+impl Proposals {
+    fn is_empty(&self) -> bool {
+        self.fields.is_empty() && self.pictures.is_empty()
+    }
+
+    fn len(&self) -> usize {
+        self.fields.len() + self.pictures.len()
+    }
+}
+
 /// Proposed changes to many files, not yet checked against them. A later proposal for the
-/// same file and field replaces an earlier one.
+/// same file and field (or picture kind) replaces an earlier one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Changeset {
-    files: BTreeMap<PathBuf, BTreeMap<TagKey, Change>>,
+    files: BTreeMap<PathBuf, Proposals>,
 }
 
 impl Changeset {
@@ -85,6 +114,7 @@ impl Changeset {
         self.files
             .entry(path.into())
             .or_default()
+            .fields
             .insert(key.into(), Change { values, source });
         self
     }
@@ -99,13 +129,50 @@ impl Changeset {
         self.set(path, key, Vec::<String>::new(), source)
     }
 
+    /// Propose replacing every picture of one kind, e.g. the front cover. An empty list
+    /// proposes removing them. Pictures share their bytes, so proposing one cover for a
+    /// whole album holds it once.
+    pub fn set_pictures(
+        &mut self,
+        path: impl Into<PathBuf>,
+        kind: PictureKind,
+        pictures: Vec<Picture>,
+        source: Source,
+    ) -> &mut Self {
+        self.files
+            .entry(path.into())
+            .or_default()
+            .pictures
+            .insert(kind, PictureChange { pictures, source });
+        self
+    }
+
+    /// Propose removing every picture of one kind.
+    pub fn remove_pictures(
+        &mut self,
+        path: impl Into<PathBuf>,
+        kind: PictureKind,
+        source: Source,
+    ) -> &mut Self {
+        self.set_pictures(path, kind, Vec::new(), source)
+    }
+
     /// Drop the proposal for one field or custom tag. Returns whether there was one.
     pub fn discard(&mut self, path: &Path, key: impl Into<TagKey>) -> bool {
-        let Some(fields) = self.files.get_mut(path) else {
+        self.discard_where(path, |p| p.fields.remove(&key.into()).is_some())
+    }
+
+    /// Drop the proposal for one picture kind. Returns whether there was one.
+    pub fn discard_pictures(&mut self, path: &Path, kind: PictureKind) -> bool {
+        self.discard_where(path, |p| p.pictures.remove(&kind).is_some())
+    }
+
+    fn discard_where(&mut self, path: &Path, remove: impl FnOnce(&mut Proposals) -> bool) -> bool {
+        let Some(proposals) = self.files.get_mut(path) else {
             return false;
         };
-        let found = fields.remove(&key.into()).is_some();
-        if fields.is_empty() {
+        let found = remove(proposals);
+        if proposals.is_empty() {
             self.files.remove(path);
         }
         found
@@ -116,10 +183,13 @@ impl Changeset {
         self.files.remove(path).is_some()
     }
 
-    /// Add every proposal from `other`, replacing ours where both touch the same field.
+    /// Add every proposal from `other`, replacing ours where both touch the same field or
+    /// picture kind.
     pub fn merge(&mut self, other: Changeset) {
-        for (path, fields) in other.files {
-            self.files.entry(path).or_default().extend(fields);
+        for (path, theirs) in other.files {
+            let ours = self.files.entry(path).or_default();
+            ours.fields.extend(theirs.fields);
+            ours.pictures.extend(theirs.pictures);
         }
     }
 
@@ -135,26 +205,39 @@ impl Changeset {
         self.files.len()
     }
 
-    /// Number of field changes across all files.
+    /// Number of field and picture changes across all files.
     #[must_use]
     pub fn change_count(&self) -> usize {
-        self.files.values().map(BTreeMap::len).sum()
+        self.files.values().map(Proposals::len).sum()
     }
 
-    /// The proposals, by file then field (canonical fields first, then custom tags).
+    /// The field proposals, by file then field (canonical fields first, then custom tags).
+    /// Files with only picture proposals yield nothing.
     pub fn iter(&self) -> impl Iterator<Item = (&Path, impl Iterator<Item = (&TagKey, &Change)>)> {
         self.files
             .iter()
-            .map(|(path, fields)| (path.as_path(), fields.iter()))
+            .map(|(path, p)| (path.as_path(), p.fields.iter()))
+    }
+
+    /// The picture proposals, by file then kind.
+    pub fn pictures(
+        &self,
+    ) -> impl Iterator<Item = (&Path, impl Iterator<Item = (PictureKind, &PictureChange)>)> {
+        self.files
+            .iter()
+            .map(|(path, p)| (path.as_path(), p.pictures.iter().map(|(k, c)| (*k, c))))
     }
 
     /// The proposals for one file as edits, unvalidated.
     #[must_use]
     pub fn edits(&self, path: &Path) -> Option<TagEdits> {
-        let fields = self.files.get(path)?;
+        let proposals = self.files.get(path)?;
         let mut edits = TagEdits::new();
-        for (key, change) in fields {
+        for (key, change) in &proposals.fields {
             edits.insert_key(key.clone(), change.values.clone());
+        }
+        for (kind, change) in &proposals.pictures {
+            edits.insert_pictures(*kind, change.pictures.clone());
         }
         Some(edits)
     }

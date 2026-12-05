@@ -4,7 +4,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use super::{Changeset, Source};
-use crate::store::{TagError, TagStore};
+use crate::picture::{Picture, PictureKind, PictureRef};
+use crate::store::{AudioFormat, TagError, TagStore, picture_support, prepare_pictures};
 use crate::tags::TagKey;
 
 /// The reviewed form of a [`Changeset`]: for each file, the fields that would change, with
@@ -46,13 +47,34 @@ impl FilePreview {
     }
 }
 
-/// The changes to one file.
+/// The changes to one file. At least one of `fields` and `pictures` is non-empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileDiff {
     /// The file.
     pub path: PathBuf,
-    /// The fields that would change, in field order. Never empty.
+    /// The fields that would change, in field order.
     pub fields: Vec<FieldDiff>,
+    /// The picture kinds that would change, in kind order.
+    pub pictures: Vec<PictureDiff>,
+}
+
+impl FileDiff {
+    fn is_empty(&self) -> bool {
+        self.fields.is_empty() && self.pictures.is_empty()
+    }
+}
+
+/// One picture kind's change, e.g. a new front cover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PictureDiff {
+    /// The kind of picture.
+    pub kind: PictureKind,
+    /// The pictures of this kind when the preview was made, in file order. Empty if none.
+    pub before: Vec<PictureRef>,
+    /// The pictures after applying, as they will be written. Empty means they're removed.
+    pub after: Vec<Picture>,
+    /// Who proposed the change.
+    pub source: Source,
 }
 
 /// One field's (or custom tag's) change.
@@ -78,7 +100,7 @@ pub(super) fn build(changes: &Changeset, store: &impl TagStore) -> Preview {
 
 fn preview_file(
     path: &Path,
-    proposals: &std::collections::BTreeMap<TagKey, super::Change>,
+    proposals: &super::Proposals,
     changes: &Changeset,
     store: &impl TagStore,
 ) -> FilePreview {
@@ -102,7 +124,7 @@ fn preview_file(
     };
 
     let mut fields = Vec::new();
-    for (key, change) in proposals {
+    for (key, change) in &proposals.fields {
         let before = current.values(key);
         let after = edits.get_key(key).unwrap_or_default().to_vec();
         if before != after {
@@ -114,14 +136,59 @@ fn preview_file(
             });
         }
     }
-    if fields.is_empty() {
+    let pictures = match picture_diffs(path, proposals, &edits, current.format, store) {
+        Ok(pictures) => pictures,
+        Err(error) => return failed(error),
+    };
+    let diff = FileDiff {
+        path: path.to_owned(),
+        fields,
+        pictures,
+    };
+    if diff.is_empty() {
         FilePreview::Unchanged(path.to_owned())
     } else {
-        FilePreview::Changes(FileDiff {
-            path: path.to_owned(),
-            fields,
-        })
+        FilePreview::Changes(diff)
     }
+}
+
+fn picture_diffs(
+    path: &Path,
+    proposals: &super::Proposals,
+    edits: &crate::tags::TagEdits,
+    format: AudioFormat,
+    store: &impl TagStore,
+) -> Result<Vec<PictureDiff>, TagError> {
+    if proposals.pictures.is_empty() {
+        return Ok(Vec::new());
+    }
+    for (kind, change) in &proposals.pictures {
+        picture_support(format, *kind, &change.pictures).map_err(|reason| {
+            TagError::Unsupported {
+                path: path.to_owned(),
+                reason,
+            }
+        })?;
+    }
+    let current = store.read_pictures(path)?;
+    let prepared = prepare_pictures(format, &current, edits);
+    let mut diffs = Vec::new();
+    for (kind, after) in prepared.pictures() {
+        let before: Vec<PictureRef> = current
+            .iter()
+            .filter(|(k, _)| *k == kind)
+            .map(|(_, p)| p.to_ref())
+            .collect();
+        if !before.iter().cloned().eq(after.iter().map(Picture::to_ref)) {
+            diffs.push(PictureDiff {
+                kind,
+                before,
+                after: after.to_vec(),
+                source: proposals.pictures[&kind].source,
+            });
+        }
+    }
+    Ok(diffs)
 }
 
 impl Preview {
@@ -147,10 +214,12 @@ impl Preview {
         })
     }
 
-    /// Number of field changes that would be written.
+    /// Number of field and picture changes that would be written.
     #[must_use]
     pub fn change_count(&self) -> usize {
-        self.diffs().map(|d| d.fields.len()).sum()
+        self.diffs()
+            .map(|d| d.fields.len() + d.pictures.len())
+            .sum()
     }
 
     /// Whether applying would write nothing.
@@ -173,23 +242,46 @@ impl Preview {
 
     /// Reject every change to a file. Returns whether there were any.
     pub fn reject_file(&mut self, path: &Path) -> bool {
+        let before = self.files.len();
+        self.files
+            .retain(|f| !(matches!(f, FilePreview::Changes(_)) && f.path() == path));
+        self.files.len() != before
+    }
+
+    /// Reject one picture kind's change. Returns whether there was one.
+    pub fn reject_pictures(&mut self, path: &Path, kind: PictureKind) -> bool {
         let mut found = false;
-        self.retain(|p, _| {
-            let hit = p == path;
+        self.retain_pictures(|p, diff| {
+            let hit = p == path && diff.kind == kind;
             found |= hit;
             !hit
         });
         found
     }
 
-    /// Keep only the changes `keep` accepts, e.g. to reject everything from one source.
-    /// A file left with no changes drops out of the preview.
+    /// Keep only the field changes `keep` accepts, e.g. to reject everything from one
+    /// source. A file left with no changes drops out of the preview.
     pub fn retain(&mut self, mut keep: impl FnMut(&Path, &FieldDiff) -> bool) {
+        self.retain_diffs(|diff| {
+            let path = diff.path.clone();
+            diff.fields.retain(|field| keep(&path, field));
+        });
+    }
+
+    /// Keep only the picture changes `keep` accepts. A file left with no changes drops out
+    /// of the preview.
+    pub fn retain_pictures(&mut self, mut keep: impl FnMut(&Path, &PictureDiff) -> bool) {
+        self.retain_diffs(|diff| {
+            let path = diff.path.clone();
+            diff.pictures.retain(|pictures| keep(&path, pictures));
+        });
+    }
+
+    fn retain_diffs(&mut self, mut edit: impl FnMut(&mut FileDiff)) {
         self.files.retain_mut(|file| match file {
             FilePreview::Changes(diff) => {
-                let path = diff.path.clone();
-                diff.fields.retain(|field| keep(&path, field));
-                !diff.fields.is_empty()
+                edit(diff);
+                !diff.is_empty()
             }
             _ => true,
         });
@@ -224,6 +316,23 @@ impl fmt::Display for Values<'_> {
     }
 }
 
+struct Pictures<'a>(&'a [PictureRef], &'static str);
+
+impl fmt::Display for Pictures<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            return f.write_str(self.1);
+        }
+        for (i, picture) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str("; ")?;
+            }
+            write!(f, "{picture}")?;
+        }
+        Ok(())
+    }
+}
+
 /// A plain-text diff, as the CLI prints for a dry run.
 impl fmt::Display for Preview {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -239,6 +348,16 @@ impl fmt::Display for Preview {
                             d.key,
                             Values(&d.before, "(none)"),
                             Values(&d.after, "(removed)")
+                        )?;
+                    }
+                    for d in &diff.pictures {
+                        let after: Vec<PictureRef> = d.after.iter().map(Picture::to_ref).collect();
+                        writeln!(
+                            f,
+                            "  {}: {} → {}",
+                            d.kind,
+                            Pictures(&d.before, "(none)"),
+                            Pictures(&after, "(removed)")
                         )?;
                     }
                 }
@@ -286,6 +405,7 @@ mod tests {
                 source: None,
                 tags,
                 unmapped: vec![],
+                pictures: vec![],
                 partial: false,
             },
         );

@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use common::Scratch;
+use common::{Scratch, png};
 use lofty::ape::{ApeItem, ApeTag};
 use lofty::config::WriteOptions;
 use lofty::file::AudioFile;
@@ -25,7 +25,9 @@ use lofty::{TextEncoding, config::ParseOptions};
 use tagger_core::store::{
     AudioFormat, Container, LoftyStore, TagError, TagStore, Unsupported, WriteNote,
 };
-use tagger_core::{CustomKey, Field, TagEdits};
+use tagger_core::{CustomKey, Field, PictureInfo, PictureKind, TagEdits};
+
+type Image = tagger_core::Picture;
 
 /// A 1×1 transparent PNG.
 const PNG: &[u8] = &[
@@ -206,6 +208,128 @@ fn custom_tags_round_trip_in_every_format() {
             "{fixture}: removed"
         );
     }
+}
+
+/// A front cover written with a field edit, then a back cover added, then the front cover
+/// removed: each step leaves the rest alone, in every format.
+#[test]
+fn pictures_round_trip_in_every_format() {
+    let front = Image::from_image("", png(600, 600, 3000)).unwrap();
+    let back = Image::from_image("Back", png(500, 500, 2000)).unwrap();
+    let (front_kind, back_kind) = (PictureKind::FrontCover, PictureKind::BackCover);
+    for &(fixture, format) in FIXTURES {
+        let scratch = Scratch::copy_of(fixture);
+        let f = &scratch.file;
+        LoftyStore
+            .write(
+                f,
+                &TagEdits::new()
+                    .set(Field::Album, ["A"])
+                    .set_pictures(front_kind, vec![front.clone()]),
+            )
+            .unwrap_or_else(|e| panic!("{fixture}: {e}"));
+        assert_eq!(
+            LoftyStore.read_pictures(f).unwrap(),
+            [(front_kind, front.clone())],
+            "{fixture}"
+        );
+        let listed = LoftyStore.read(f).unwrap();
+        assert_eq!(listed.tags.get(Field::Album), ["A"], "{fixture}");
+        assert_eq!(
+            listed.pictures,
+            [PictureInfo {
+                kind: front_kind,
+                mime: "image/png".into(),
+                description: String::new(),
+                size: front.data().len() as u64,
+            }],
+            "{fixture}: listed without reading the image"
+        );
+
+        let add_back = TagEdits::new().set_pictures(back_kind, vec![back.clone()]);
+        if format == AudioFormat::Mp4 {
+            assert!(
+                matches!(
+                    LoftyStore.write(f, &add_back),
+                    Err(TagError::Unsupported {
+                        reason: Unsupported::Pictures { .. },
+                        ..
+                    })
+                ),
+                "MP4 has no back covers"
+            );
+        } else {
+            LoftyStore.write(f, &add_back).unwrap();
+            let mut pictures = LoftyStore.read_pictures(f).unwrap();
+            pictures.sort_by_key(|(kind, _)| *kind);
+            assert_eq!(
+                pictures,
+                [(front_kind, front.clone()), (back_kind, back.clone())],
+                "{fixture}"
+            );
+        }
+
+        LoftyStore
+            .write(f, &TagEdits::new().set_pictures(front_kind, vec![]))
+            .unwrap();
+        let left: Vec<PictureKind> = LoftyStore
+            .read_pictures(f)
+            .unwrap()
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect();
+        let expected: &[PictureKind] = if format == AudioFormat::Mp4 {
+            &[]
+        } else {
+            &[back_kind]
+        };
+        assert_eq!(left, expected, "{fixture}");
+        assert_eq!(LoftyStore.read(f).unwrap().tags.get(Field::Album), ["A"]);
+    }
+}
+
+/// ID3v2 allows one picture per description, across kinds; a repeat gets a counter, as
+/// Picard does, so mutagen-based tools see both.
+#[test]
+fn id3_picture_descriptions_are_made_unique() {
+    let scratch = Scratch::copy_of("silence.mp3");
+    let front = Image::from_image("", png(10, 10, 100)).unwrap();
+    let back = Image::from_image("", png(20, 20, 100)).unwrap();
+    LoftyStore
+        .write(
+            &scratch.file,
+            &TagEdits::new().set_pictures(PictureKind::FrontCover, vec![front]),
+        )
+        .unwrap();
+    LoftyStore
+        .write(
+            &scratch.file,
+            &TagEdits::new().set_pictures(PictureKind::BackCover, vec![back]),
+        )
+        .unwrap();
+    let descriptions: Vec<String> = LoftyStore
+        .read_pictures(&scratch.file)
+        .unwrap()
+        .iter()
+        .map(|(_, p)| p.description().to_owned())
+        .collect();
+    assert_eq!(descriptions, ["", "(1)"]);
+}
+
+#[test]
+fn ape_holds_one_picture_per_kind() {
+    let scratch = Scratch::copy_of("silence.wv");
+    let two = vec![
+        Image::from_image("", png(10, 10, 10)).unwrap(),
+        Image::from_image("", png(20, 20, 10)).unwrap(),
+    ];
+    assert!(matches!(
+        LoftyStore.write(
+            &scratch.file,
+            &TagEdits::new().set_pictures(PictureKind::FrontCover, two)
+        ),
+        Err(TagError::Unsupported { .. })
+    ));
 }
 
 #[test]

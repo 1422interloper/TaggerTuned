@@ -72,3 +72,43 @@ pub(crate) fn entries(dir: &Path) -> Vec<String> {
     names.sort();
     names
 }
+
+/// A small PNG of the given dimensions: a valid signature, `IHDR` and `IEND`, with `filler`
+/// bytes of stand-in image data so pictures differ in content and size. Enough for tag
+/// libraries, which read only the header.
+pub(crate) fn png(width: u32, height: u32, filler: usize) -> Vec<u8> {
+    fn crc32(bytes: &[u8]) -> u32 {
+        !bytes.iter().fold(!0_u32, |crc, &b| {
+            (0..8).fold(crc ^ u32::from(b), |c, _| {
+                if c & 1 == 1 {
+                    (c >> 1) ^ 0xedb8_8320
+                } else {
+                    c >> 1
+                }
+            })
+        })
+    }
+    fn chunk(out: &mut Vec<u8>, ty: [u8; 4], data: &[u8]) {
+        out.extend_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(&ty);
+        out.extend_from_slice(data);
+        let crc = crc32(&out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB
+    chunk(&mut out, *b"IHDR", &ihdr);
+    let seed = (width ^ height).to_le_bytes()[0];
+    let data: Vec<u8> = (0..=255_u8)
+        .cycle()
+        .take(filler)
+        .map(|b| b ^ seed)
+        .collect();
+    chunk(&mut out, *b"IDAT", &data);
+    chunk(&mut out, *b"IEND", &[]);
+    out
+}

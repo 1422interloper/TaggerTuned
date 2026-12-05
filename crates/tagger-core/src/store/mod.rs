@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::field::ITUNES_MEAN;
+use crate::picture::{Picture, PictureInfo, PictureKind};
 use crate::tags::{CustomKey, InvalidValue, TagEdits, TagKey, TagSet};
 
 /// Reads and writes the tags of audio files.
@@ -46,6 +47,13 @@ pub trait TagStore {
     /// [`TagError::InvalidValue`] if an edit doesn't fit its field (nothing is written), and
     /// the same errors as [`TagStore::read`].
     fn write(&self, path: &Path, edits: &TagEdits) -> Result<WriteOutcome, TagError>;
+
+    /// Read a file's embedded pictures, bytes included, in file order: the pictures
+    /// [`FileTags::pictures`] lists.
+    ///
+    /// # Errors
+    /// As for [`TagStore::read`].
+    fn read_pictures(&self, path: &Path) -> Result<Vec<(PictureKind, Picture)>, TagError>;
 
     /// Like [`TagStore::write`], but crash-safe: the edits go to a temporary copy beside
     /// the file, which is flushed to disk and renamed over it. After a crash the path holds
@@ -138,6 +146,11 @@ pub struct FileTags {
     /// `(native key, value)`. Not interpreted, and preserved on write; listed for
     /// information and diagnostics.
     pub unmapped: Vec<(String, String)>,
+    /// Embedded pictures, from the container the format's pictures live in (FLAC's
+    /// picture blocks, Vorbis comments in Ogg, ID3v2, MP4's `covr`, APE). Listed without
+    /// their bytes; [`TagStore::read_pictures`] reads those. Pictures of a kind outside
+    /// the 21 defined are kept but not listed.
+    pub pictures: Vec<PictureInfo>,
     /// Some entries couldn't be parsed (an ID3v2 date frame holding "unknown", say) and
     /// were skipped, so they're missing from `tags` even though TagLib-based players, which read
     /// them as plain text, may show them. Writes to such a file are refused, because
@@ -171,6 +184,96 @@ impl FileTags {
             TagKey::Field(field) => self.tags.get(*field).to_vec(),
             TagKey::Custom(key) => self.custom().remove(key).unwrap_or_default(),
         }
+    }
+}
+
+/// Check that `format` can hold `pictures` as the pictures of `kind`.
+///
+/// # Errors
+/// [`Unsupported::Pictures`] saying why not.
+pub fn picture_support(
+    format: AudioFormat,
+    kind: PictureKind,
+    pictures: &[Picture],
+) -> Result<(), Unsupported> {
+    let refuse = |reason| Err(Unsupported::Pictures { kind, reason });
+    if pictures.is_empty() {
+        return Ok(());
+    }
+    match format {
+        AudioFormat::Mp4 if kind != PictureKind::FrontCover => {
+            return refuse("MP4 has no picture kinds; it stores front covers only");
+        }
+        AudioFormat::Ape | AudioFormat::WavPack | AudioFormat::Musepack if pictures.len() > 1 => {
+            return refuse("APE tags hold one picture of each kind");
+        }
+        _ => {}
+    }
+    if matches!(kind, PictureKind::FileIcon | PictureKind::OtherFileIcon) && pictures.len() > 1 {
+        return refuse("a file has at most one icon of each kind");
+    }
+    Ok(())
+}
+
+/// The edits as they will be written to a file holding `current` pictures: ID3v2 allows
+/// one picture per description, and tools built on mutagen (Picard, beets) see only one of
+/// any two that share one, so a repeated description gets a counter, as Picard does: "",
+/// "(1)", "(2)"… or "Booklet", "Booklet (1)"…
+pub(crate) fn prepare_pictures(
+    format: AudioFormat,
+    current: &[(PictureKind, Picture)],
+    edits: &TagEdits,
+) -> TagEdits {
+    if !matches!(write_target(format), Container::Id3v2 { .. }) || edits.pictures().next().is_none()
+    {
+        return edits.clone();
+    }
+    let replaced: Vec<PictureKind> = edits.pictures().map(|(kind, _)| kind).collect();
+    let mut used: std::collections::HashSet<String> = current
+        .iter()
+        .filter(|(kind, _)| !replaced.contains(kind))
+        .map(|(_, p)| p.description().to_owned())
+        .collect();
+    let mut out = edits.clone();
+    for (kind, pictures) in edits.pictures() {
+        let unique = pictures
+            .iter()
+            .map(|p| {
+                let base = p.description();
+                let mut description = base.to_owned();
+                let mut n = 1;
+                while used.contains(&description) {
+                    description = if base.is_empty() {
+                        format!("({n})")
+                    } else {
+                        format!("{base} ({n})")
+                    };
+                    n += 1;
+                }
+                used.insert(description.clone());
+                if description == base {
+                    p.clone()
+                } else {
+                    Picture::from_file(p.mime().to_owned(), description, p.shared_data())
+                }
+            })
+            .collect();
+        out.insert_pictures(kind, unique);
+    }
+    out
+}
+
+/// The container a write goes to for each format.
+pub(crate) fn write_target(format: AudioFormat) -> Container {
+    match format {
+        AudioFormat::Mpeg | AudioFormat::Aac | AudioFormat::Wav | AudioFormat::Aiff => {
+            Container::Id3v2 { version: 4 }
+        }
+        AudioFormat::Mp4 => Container::Mp4Ilst,
+        AudioFormat::Flac | AudioFormat::Vorbis | AudioFormat::Opus | AudioFormat::Speex => {
+            Container::VorbisComments
+        }
+        AudioFormat::Ape | AudioFormat::WavPack | AudioFormat::Musepack => Container::Ape,
     }
 }
 
@@ -252,6 +355,13 @@ pub enum Unsupported {
     /// A symbolic link. Writing would replace the link with a regular file, so it's
     /// refused; edit the file it points to instead.
     Symlink,
+    /// A picture change the format can't store.
+    Pictures {
+        /// The kind of picture.
+        kind: PictureKind,
+        /// Why.
+        reason: &'static str,
+    },
 }
 
 impl fmt::Display for Unsupported {
@@ -260,6 +370,7 @@ impl fmt::Display for Unsupported {
             Self::Wma => "WMA files are not supported yet",
             Self::UnknownFormat => "not a recognised audio format",
             Self::Symlink => "symbolic links are not written; edit the file they point to",
+            Self::Pictures { kind, reason } => return write!(f, "{kind}: {reason}"),
         })
     }
 }

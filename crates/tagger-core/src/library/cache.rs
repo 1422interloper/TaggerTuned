@@ -19,10 +19,12 @@ use serde::{Deserialize, Serialize};
 use super::read::threads_for;
 use super::{Library, Stamp, Track};
 use crate::encoding::{EncodedPath, decode_tags, encode_tags};
+use crate::picture::PictureInfo;
 use crate::store::{AudioFormat, Container, FileTags};
 
 /// Bumped whenever the shape of a line changes.
-const FORMAT: u32 = 1;
+/// 2: tracks list their pictures.
+const FORMAT: u32 = 2;
 const KIND: &str = "taggertuned-library";
 
 /// Why a cache couldn't be used. In every case, scan instead.
@@ -89,6 +91,8 @@ struct Entry {
     tags: BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unmapped: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pictures: Vec<PictureInfo>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     partial: bool,
 }
@@ -112,6 +116,7 @@ impl Entry {
             source: tags.source,
             tags: encode_tags(&tags.tags),
             unmapped: tags.unmapped.clone(),
+            pictures: tags.pictures.clone(),
             partial: tags.partial,
         }
     }
@@ -137,6 +142,7 @@ impl Entry {
                 source: self.source,
                 tags: decode_tags(self.tags)?,
                 unmapped: self.unmapped,
+                pictures: self.pictures,
                 partial: self.partial,
             },
         })
@@ -325,6 +331,12 @@ mod tests {
                 source: Some(Container::VorbisComments),
                 tags: crate::TagSet::new(),
                 unmapped: vec![("X".into(), "y".into())],
+                pictures: vec![PictureInfo {
+                    kind: crate::PictureKind::FrontCover,
+                    mime: "image/jpeg".into(),
+                    description: String::new(),
+                    size: 140_000,
+                }],
                 partial: true,
             },
         };

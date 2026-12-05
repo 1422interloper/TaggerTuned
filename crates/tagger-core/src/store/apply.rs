@@ -11,16 +11,20 @@ use std::borrow::Cow;
 use lofty::TextEncoding;
 use lofty::ape::{ApeItem, ApeTag};
 use lofty::id3::v2::{
-    CommentFrame, ExtendedTextFrame, Frame, FrameId, Id3v2Tag, KeyValueFrame, TextInformationFrame,
-    TimestampFrame, UniqueFileIdentifierFrame, UnsynchronizedTextFrame, UrlLinkFrame,
+    AttachedPictureFrame, CommentFrame, ExtendedTextFrame, Frame, FrameId, Id3v2Tag, KeyValueFrame,
+    TextInformationFrame, TimestampFrame, UniqueFileIdentifierFrame, UnsynchronizedTextFrame,
+    UrlLinkFrame,
 };
 use lofty::mp4::{Atom, AtomData, AtomIdent, DataType, Ilst};
+use lofty::ogg::OggPictureStorage;
 use lofty::ogg::tag::VorbisComments;
+use lofty::picture::{MimeType, Picture as LoftyPicture, PictureInformation, PictureType};
 use lofty::tag::ItemValue;
 use lofty::tag::items::{Timestamp, UNKNOWN_LANGUAGE};
 
 use super::raw;
 use crate::field::{Field, ITUNES_MEAN, Id3Key, MUSICBRAINZ_UFID_OWNER, Mp4Key, Part};
+use crate::picture::{Picture, PictureKind};
 use crate::tags::{InvalidValue, NUMBER_PAIRS, TagEdits};
 
 // ---- Vorbis comments ---------------------------------------------------------------------
@@ -50,6 +54,15 @@ pub(crate) fn vorbis(tag: &mut VorbisComments, edits: &TagEdits) {
         }
         for value in values {
             tag.push(key.as_str().to_owned(), value.clone());
+        }
+    }
+    for (kind, pictures) in edits.pictures() {
+        tag.remove_picture_type(PictureType::from_u8(kind.code()));
+        for picture in pictures {
+            let picture = to_lofty(kind, picture);
+            let info = PictureInformation::from_picture(&picture).unwrap_or_default();
+            // With the information given, inserting can't fail.
+            let _ = tag.insert_picture(picture, Some(info));
         }
     }
 }
@@ -103,6 +116,24 @@ pub(crate) fn ape(tag: &mut ApeTag, edits: &TagEdits) -> Result<(), InvalidValue
             },
         )?;
         tag.insert(item);
+    }
+    for (kind, pictures) in edits.pictures() {
+        let key = ape_picture_key(kind);
+        let existing: Vec<String> = (&*tag)
+            .into_iter()
+            .filter(|item| item.key().eq_ignore_ascii_case(key))
+            .map(|item| item.key().to_owned())
+            .collect();
+        for k in existing {
+            tag.remove(&k);
+        }
+        // `picture_support` allows one picture per kind.
+        if let Some(picture) = pictures.first() {
+            let bytes = to_lofty(kind, picture).as_ape_bytes();
+            let item = ApeItem::new(key.to_owned(), ItemValue::Binary(bytes))
+                .expect("lofty's own APE picture keys are valid");
+            tag.insert(item);
+        }
     }
     Ok(())
 }
@@ -195,6 +226,16 @@ pub(crate) fn id3v2(tag: &mut Id3v2Tag, edits: &TagEdits) -> Result<(), InvalidV
         }
     }
 
+    for (kind, pictures) in edits.pictures() {
+        tag.retain(|frame| {
+            !matches!(frame, Frame::Picture(f) if f.picture.pic_type().as_u8() == kind.code())
+        });
+        for picture in pictures {
+            let frame = AttachedPictureFrame::new(UTF8, to_lofty(kind, picture));
+            tag.insert(Frame::Picture(frame));
+        }
+    }
+
     for (number, total) in NUMBER_PAIRS {
         let (Some(n), Some(t)) = (edits.get(number), edits.get(total)) else {
             continue; // edits are widened so both halves are present, or neither
@@ -261,6 +302,18 @@ pub(crate) fn id3v2_keep_extra(tag: &mut Id3v2Tag, description: &str, values: &[
 
 fn mp4_remove(tag: &mut Ilst, field: Field) {
     tag.retain(|atom| raw::mp4_atom(atom).iter().all(|e| e.field() != Some(field)));
+}
+
+/// `covr` has no kinds: it holds the front covers (`picture_support` refuses others).
+fn ilst_pictures(tag: &mut Ilst, edits: &TagEdits) {
+    for (kind, pictures) in edits.pictures() {
+        if kind == PictureKind::FrontCover {
+            tag.remove_pictures();
+            for picture in pictures {
+                tag.insert_picture(to_lofty(kind, picture));
+            }
+        }
+    }
 }
 
 pub(crate) fn ilst(tag: &mut Ilst, edits: &TagEdits) -> Result<(), InvalidValue> {
@@ -362,6 +415,7 @@ pub(crate) fn ilst(tag: &mut Ilst, edits: &TagEdits) -> Result<(), InvalidValue>
             tag.insert(atom);
         }
     }
+    ilst_pictures(tag, edits);
     Ok(())
 }
 
@@ -369,10 +423,87 @@ fn text_atom(ident: AtomIdent<'static>, values: &[String]) -> Option<Atom<'stati
     Atom::from_collection(ident, values.iter().cloned().map(AtomData::UTF8).collect())
 }
 
+// ---- Pictures ----------------------------------------------------------------------------
+
+pub(crate) fn to_lofty(kind: PictureKind, picture: &Picture) -> LoftyPicture {
+    let mut builder = LoftyPicture::unchecked(picture.data().to_vec())
+        .pic_type(PictureType::from_u8(kind.code()));
+    if !picture.mime().is_empty() {
+        builder = builder.mime_type(MimeType::from_str(picture.mime()));
+    }
+    if !picture.description().is_empty() {
+        builder = builder.description(picture.description().to_owned());
+    }
+    builder.build()
+}
+
+pub(crate) fn from_lofty(picture: &LoftyPicture) -> Option<(PictureKind, Picture)> {
+    let kind = PictureKind::from_code(u32::from(picture.pic_type().as_u8()))?;
+    Some((
+        kind,
+        Picture::from_file(
+            picture
+                .mime_type()
+                .map(|m| m.as_str().to_owned())
+                .unwrap_or_default(),
+            picture.description().unwrap_or_default().to_owned(),
+            picture.data().into(),
+        ),
+    ))
+}
+
+/// The APE item key for a picture kind, e.g. `Cover Art (Front)`.
+pub(crate) fn ape_picture_key(kind: PictureKind) -> &'static str {
+    APE_KEYS[usize::from(kind.code())]
+}
+
+/// The picture kind an APE item key stands for, ignoring case.
+pub(crate) fn ape_picture_kind(key: &str) -> Option<PictureKind> {
+    let code = APE_KEYS.iter().position(|k| k.eq_ignore_ascii_case(key))?;
+    PictureKind::from_code(u32::try_from(code).ok()?)
+}
+
+/// APE picture item keys by picture type code, as lofty spells them.
+const APE_KEYS: [&str; 21] = [
+    "Cover Art (Other)",
+    "Cover Art (Png Icon)",
+    "Cover Art (Icon)",
+    "Cover Art (Front)",
+    "Cover Art (Back)",
+    "Cover Art (Leaflet)",
+    "Cover Art (Media)",
+    "Cover Art (Lead Artist)",
+    "Cover Art (Artist)",
+    "Cover Art (Conductor)",
+    "Cover Art (Band)",
+    "Cover Art (Composer)",
+    "Cover Art (Lyricist)",
+    "Cover Art (Recording Location)",
+    "Cover Art (During Recording)",
+    "Cover Art (During Performance)",
+    "Cover Art (Video Capture)",
+    "Cover Art (Fish)",
+    "Cover Art (Illustration)",
+    "Cover Art (Band Logotype)",
+    "Cover Art (Publisher Logotype)",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::store::raw::to_tags;
+
+    #[test]
+    fn ape_picture_keys_match_lofty() {
+        for &kind in PictureKind::ALL {
+            let lofty = PictureType::from_u8(kind.code());
+            assert_eq!(Some(ape_picture_key(kind)), lofty.as_ape_key());
+            assert_eq!(
+                ape_picture_kind(&ape_picture_key(kind).to_uppercase()),
+                Some(kind)
+            );
+        }
+    }
 
     #[test]
     fn id3_edit_replaces_legacy_aliases_and_keeps_other_frames() {
