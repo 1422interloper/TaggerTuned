@@ -15,10 +15,13 @@
 //! - [`store`]: reading and writing files ([`store::LoftyStore`]).
 //! - [`changeset`]: proposals, review, crash-safe apply and undo. The only write path
 //!   the apps use.
+//! - [`library`]: scanning a folder into an in-memory index of tracks and albums.
 
 pub mod changeset;
 mod date;
+mod encoding;
 mod field;
+pub mod library;
 mod mbid;
 pub mod store;
 mod tags;

@@ -609,6 +609,10 @@ impl Field {
     }
 }
 
+/// Canonical names, for the common exact-case lookup (saved data, CLI arguments).
+static NAMES: LazyLock<HashMap<&'static str, Field>> =
+    LazyLock::new(|| Field::ALL.iter().map(|&f| (f.name(), f)).collect());
+
 static ALIASES: LazyLock<HashMap<&'static str, Field>> = LazyLock::new(|| {
     let mut map = HashMap::new();
     for &field in Field::ALL {
@@ -642,6 +646,9 @@ impl FromStr for Field {
 
     /// Parse a canonical field name, case-insensitively.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if let Some(&field) = NAMES.get(s) {
+            return Ok(field);
+        }
         Field::ALL
             .iter()
             .copied()

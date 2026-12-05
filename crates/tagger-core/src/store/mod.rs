@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 pub use lofty_store::LoftyStore;
 pub use memory::MemoryStore;
 
+use serde::{Deserialize, Serialize};
+
 use crate::tags::{InvalidValue, TagEdits, TagSet};
 
 /// Reads and writes the tags of audio files.
@@ -62,7 +64,8 @@ pub trait TagStore {
 }
 
 /// Audio formats we read and write.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum AudioFormat {
     /// MPEG audio (MP3, MP2, MP1).
@@ -92,7 +95,8 @@ pub enum AudioFormat {
 }
 
 /// A tag container found in a file. A file can carry several.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Container {
     /// ID3v2, with the version it was stored as. Writes always produce ID3v2.4.
