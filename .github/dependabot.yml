@@ -1,0 +1,24 @@
+# Keeps the SHA-pinned GitHub Actions and the Cargo lockfile current. Weekly, with
+# updates grouped into one PR per ecosystem. Every update still has to pass CI,
+# including cargo-deny.
+#
+# rust-toolchain.toml is deliberately not updated here: it moves in step with the
+# Flatpak rust-stable extension, by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      cargo-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]

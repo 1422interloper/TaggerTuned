@@ -1,0 +1,64 @@
+# CI for the Rust workspace, on GitHub Actions. The private Forgejo has no runner yet.
+#
+# Actions are pinned to full commit SHAs, with the version in a trailing comment so
+# Dependabot can keep them current. tagger-gtk is excluded because, once it gains GTK
+# dependencies, it only builds in the GNOME Flatpak SDK. A Flatpak build job comes
+# with the manifest in P5.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    name: fmt, clippy, test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # rustup comes preinstalled on the runner. With no arguments it installs the
+      # toolchain named in rust-toolchain.toml (the same one the Flatpak SDK uses).
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: rustfmt
+        run: cargo fmt --all --check
+
+      - name: clippy
+        run: cargo clippy --workspace --exclude tagger-gtk --all-targets --locked -- -D warnings
+
+      - name: test
+        run: cargo test --workspace --exclude tagger-gtk --locked
+
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check

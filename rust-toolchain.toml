@@ -1,0 +1,7 @@
+# Keep in step with the Rust version in org.freedesktop.Sdk.Extension.rust-stable
+# for the Flatpak runtime branch we build against, so host and Flatpak builds use
+# the same compiler. Bump both together.
+[toolchain]
+channel = "1.98.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"
