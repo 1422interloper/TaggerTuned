@@ -1,14 +1,13 @@
-//! Canonical tag fields, following Navidrome's `resources/mappings.yaml`.
-//!
-//! Aliases were copied from navidrome/navidrome at commit `4ce90c0cf455` (2026-12-05). When
-//! Navidrome changes that file, compare it with the table below.
+//! Canonical tag fields, using the standard names and keys MusicBrainz Picard uses (and
+//! that the original Tagger writes too), so files work in any player or server.
 //!
 //! Each [`Field`] carries:
 //!
-//! - its canonical name and the case-insensitive aliases Navidrome accepts on read, copied
-//!   from `mappings.yaml` so that what we read means exactly what Navidrome will read;
+//! - its name and the case-insensitive keys it's read from. Beyond Picard's keys, these
+//!   include common variants, largely taken from Navidrome's `resources/mappings.yaml`
+//!   (navidrome/navidrome commit `4ce90c0cf455`, 2026-12-05);
 //! - the single native key we write for each tag format (ID3v2, MP4, Vorbis comments and
-//!   APEv2). That's the key MusicBrainz Picard uses wherever Navidrome accepts it.
+//!   APEv2): Picard's key.
 //!
 //! Tag types Navidrome treats as `pair` (lyrics, performer) are not modelled yet. They
 //! arrive with the lyrics work. Until then they are preserved untouched on write, like any
@@ -104,7 +103,7 @@ macro_rules! fields {
             id3: $id3:expr, mp4: $mp4:expr, vorbis: $vorbis:literal,
             aliases: [$($alias:literal),* $(,)?];
     )*) => {
-        /// A canonical tag field, named after Navidrome's mapping.
+        /// A canonical tag field.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
         #[non_exhaustive]
         pub enum Field {
@@ -289,7 +288,7 @@ fields! {
         id3: Comment, mp4: Text(*b"\xa9cmt"), vorbis: "COMMENT",
         aliases: ["comm:description", "comment", "©cmt", "description", "icmt"];
 
-    // ---- Dates (three distinct meanings in Navidrome) ------------------------------------
+    // ---- Dates (named and keyed as MusicBrainz Picard does) ------------------------------
     /// Date of the original release of this album (first release of the release group).
     OriginalDate = "originaldate", Date, track,
         id3: Date("TDOR"), mp4: Freeform("ORIGINALDATE"), vorbis: "ORIGINALDATE",
@@ -297,14 +296,15 @@ fields! {
                   "wm/originalreleasetime", "tory", "originalyear",
                   "----:com.apple.itunes:originalyear", "wm/originalreleaseyear", "origyear",
                   "----:com.apple.itunes:origyear"];
-    /// Date the recording was made. Note that `DATE` means this, not the release date.
-    RecordingDate = "recordingdate", Date, track,
-        id3: Date("TDRC"), mp4: Freeform("RECORDINGDATE"), vorbis: "DATE",
-        aliases: ["tdrc", "date", "recordingdate", "icrd", "record date"];
-    /// Date this particular release was issued. MP4 `©day` and `YEAR` map here.
+    /// The main date: what taggers show as "Year" or "Date". Picard writes the release date
+    /// of this edition here.
+    Date = "date", Date, track,
+        id3: Date("TDRC"), mp4: Text(*b"\xa9day"), vorbis: "DATE",
+        aliases: ["tdrc", "date", "©day", "year", "wm/year", "icrd", "tyer"];
+    /// Explicit release date of this edition, alongside the main date.
     ReleaseDate = "releasedate", Date, track,
-        id3: Date("TDRL"), mp4: Text(*b"\xa9day"), vorbis: "RELEASEDATE",
-        aliases: ["tdrl", "releasedate", "©day", "wm/year", "year"];
+        id3: Date("TDRL"), mp4: Freeform("RELEASEDATE"), vorbis: "RELEASEDATE",
+        aliases: ["tdrl", "releasedate"];
 
     // ---- Release details -----------------------------------------------------------------
     /// Catalogue number.
@@ -748,10 +748,12 @@ mod tests {
     }
 
     #[test]
-    fn navidrome_date_semantics() {
-        assert_eq!(Field::from_key("DATE"), Some(Field::RecordingDate));
-        assert_eq!(Field::from_key("YEAR"), Some(Field::ReleaseDate));
-        assert_eq!(Field::from_key("©day"), Some(Field::ReleaseDate));
+    fn dates_follow_picard() {
+        for key in ["DATE", "TDRC", "©day", "Year", "ICRD"] {
+            assert_eq!(Field::from_key(key), Some(Field::Date), "{key}");
+        }
+        assert_eq!(Field::from_key("TDRL"), Some(Field::ReleaseDate));
+        assert_eq!(Field::from_key("RELEASEDATE"), Some(Field::ReleaseDate));
         assert_eq!(Field::from_key("TDOR"), Some(Field::OriginalDate));
         assert_eq!(Field::from_key("originalyear"), Some(Field::OriginalDate));
     }

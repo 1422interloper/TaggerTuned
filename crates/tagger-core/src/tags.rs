@@ -400,7 +400,7 @@ mod tests {
     #[test]
     fn validation_rejects_bad_values() {
         let cases = [
-            TagEdits::new().set(Field::RecordingDate, ["last year"]),
+            TagEdits::new().set(Field::Date, ["last year"]),
             TagEdits::new().set(Field::MusicBrainzRecordingId, ["not-an-id"]),
             TagEdits::new().set(Field::Track, ["three"]),
             TagEdits::new().set(Field::Track, ["1", "2"]),

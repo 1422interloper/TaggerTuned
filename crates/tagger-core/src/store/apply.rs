@@ -369,14 +369,13 @@ mod tests {
         tag.push("year".into(), "1999".into());
         tag.push("Comment".into(), "keep".into());
         let edits = TagEdits::new()
-            .set(Field::ReleaseDate, ["2002-05"])
+            .set(Field::Date, ["2002-05"])
             .validated()
             .unwrap();
         vorbis(&mut tag, &edits);
 
         let (tags, _) = to_tags(raw::vorbis(&tag));
-        assert_eq!(tags.get(Field::ReleaseDate), ["2002-05"]);
-        assert_eq!(tags.get(Field::RecordingDate), ["2001"]);
+        assert_eq!(tags.get(Field::Date), ["2002-05"]);
         assert_eq!(tags.get(Field::Comment), ["keep"]);
     }
 

@@ -1,6 +1,6 @@
 //! Core library for TaggerTuned.
 //!
-//! This crate owns the canonical tag model (aligned with Navidrome's tag mappings),
+//! This crate owns the canonical tag model (MusicBrainz Picard's field names and keys),
 //! reading and writing tags, library scanning, the Navidrome conformance linter, and
 //! changesets. A changeset is the only path that writes to disk.
 //!

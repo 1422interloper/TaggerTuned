@@ -1,6 +1,6 @@
-//! Native tag entries in Navidrome's key notation, and their mapping to canonical fields.
+//! Native tag entries in TagLib-style key notation, and their mapping to canonical fields.
 //!
-//! Each container is flattened into `(key, value)` entries named the way Navidrome's
+//! Each container is flattened into `(key, value)` entries named the way TagLib's
 //! `mappings.yaml` names them: Vorbis and APE field names as-is, ID3v2 frame IDs
 //! (`TPE1`, `TXXX:ARTISTS`, `TIPL:producer`, `UFID:http://musicbrainz.org`), MP4 atom names
 //! (`©alb`, `----:com.apple.iTunes:ARTISTS`). The same functions decide, on write, which
@@ -19,9 +19,9 @@ use crate::tags::TagSet;
 /// One native entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RawEntry {
-    /// The key in Navidrome notation.
+    /// The key in TagLib-style notation.
     pub(crate) key: String,
-    /// A second key to try. TagLib (and so Navidrome) exposes `TXXX:FOO` and
+    /// A second key to try. TagLib exposes `TXXX:FOO` and
     /// `----:com.apple.iTunes:FOO` as plain `FOO` too.
     pub(crate) fallback: Option<String>,
     /// One value. Multi-valued entries produce one `RawEntry` per value.
@@ -145,7 +145,7 @@ pub(crate) fn id3v1(tag: &Id3v1Tag) -> Vec<RawEntry> {
     add("title", tag.title.clone());
     add("artist", tag.artist.clone());
     add("album", tag.album.clone());
-    // TagLib reports the ID3v1 year as DATE, so Navidrome reads it as the recording date.
+    // The ID3v1 year is the main date, as TagLib and Picard treat it.
     add("date", tag.year.map(|y| y.to_string()));
     add("comment", tag.comment.clone());
     add("track", tag.track_number.map(|n| n.to_string()));

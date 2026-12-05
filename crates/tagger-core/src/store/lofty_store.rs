@@ -1,9 +1,9 @@
 //! [`TagStore`] over real files, using lofty's concrete per-format types.
 //!
-//! lofty also offers a format-agnostic `Tag`, but its key mapping differs from Navidrome's
-//! in places that matter (it reads MP4 `©day` and APE `Year` as the recording date, where
-//! Navidrome reads the release date). So entries are mapped by [`super::raw`] instead, and
-//! lofty is used for the byte-level work.
+//! lofty also offers a format-agnostic `Tag`, but its own key set can't represent every
+//! field here and folds aliases its own way. Entries are mapped by [`super::raw`] instead,
+//! so reading and writing share one key table ([`crate::Field`]), and lofty is used for the
+//! byte-level work.
 //!
 //! Writes always go through the whole concrete file (`MpegFile`, `FlacFile`, …), never a
 //! bare tag: saving a lone Vorbis comment block into a FLAC file, for one, drops every
@@ -171,7 +171,7 @@ impl Sources {
         }
     }
 
-    /// Navidrome's view: TagLib takes every field from the first non-empty container it
+    /// What TagLib-based players (Navidrome among them) see: TagLib takes every field from the first non-empty container it
     /// reads and ignores the rest, with no merging.
     fn into_file_tags(self, format: AudioFormat) -> FileTags {
         let mut file = FileTags {
@@ -330,7 +330,7 @@ impl TagStore for LoftyStore {
             });
         }
         let mut outcome = WriteOutcome::default();
-        // Writing to a container Navidrome isn't reading would make it the first non-empty
+        // Writing to a container TagLib isn't reading would make it the first non-empty
         // one and hide everything else, so bring the visible fields along. An MP3's APE tag
         // is handled by the fuller migration in `write_mpeg` instead.
         if let Some(from) = current.source

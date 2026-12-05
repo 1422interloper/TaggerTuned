@@ -96,21 +96,21 @@ pub enum Container {
 pub struct FileTags {
     /// The detected format (from the file's content, not its extension).
     pub format: AudioFormat,
-    /// Every tag container present, in the order TagLib (and so Navidrome) considers them.
+    /// Every tag container present, in the order TagLib considers them.
     pub containers: Vec<Container>,
-    /// The container Navidrome reads: the first non-empty one in [`FileTags::containers`].
-    /// TagLib doesn't merge containers, so the others are invisible to Navidrome (an ID3v2
+    /// The container TagLib-based players such as Navidrome read: the first non-empty one in [`FileTags::containers`].
+    /// TagLib doesn't merge containers, so the others are invisible to those players (an ID3v2
     /// tag in a FLAC file with Vorbis comments, a WAV's RIFF INFO when it has ID3v2). `None`
     /// when every container is empty.
     pub source: Option<Container>,
-    /// Canonical tags, from [`FileTags::source`] alone: what Navidrome sees.
+    /// Canonical tags, from [`FileTags::source`] alone: what those players see.
     pub tags: TagSet,
     /// Text entries in [`FileTags::source`] that don't map to any canonical field, as
     /// `(native key, value)`. Not interpreted, and preserved on write; listed for
     /// information and diagnostics.
     pub unmapped: Vec<(String, String)>,
     /// Some entries couldn't be parsed (an ID3v2 date frame holding "unknown", say) and
-    /// were skipped, so they're missing from `tags` even though Navidrome, which reads
+    /// were skipped, so they're missing from `tags` even though TagLib-based players, which read
     /// them as plain text, may show them. Writes to such a file are refused, because
     /// saving would drop the skipped entries.
     pub partial: bool,
@@ -130,12 +130,12 @@ pub enum WriteNote {
     /// An MP3's APEv2 tag was left in place because it holds binary items (such as cover
     /// art) that can't be carried over without loss.
     ApeKept,
-    /// The write went to a different container from the one Navidrome was reading (for
+    /// The write went to a different container from the one TagLib-based players were reading (for
     /// example Vorbis comments in a FLAC whose only tags were in ID3v2). Writing would have
     /// hidden the old container's fields, so they were copied across first. The old
     /// container is left in the file, unchanged and now unread.
     CarriedOver {
-        /// The container Navidrome read before the write.
+        /// The container those players read before the write.
         from: Container,
         /// Fields copied into the written container.
         fields: usize,

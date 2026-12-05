@@ -108,7 +108,7 @@ fn full_edit() -> TagEdits {
         .set(Field::TrackTotal, ["12"])
         .set(Field::Disc, ["1"])
         .set(Field::DiscTotal, ["2"])
-        .set(Field::RecordingDate, ["1999-05-01"])
+        .set(Field::Date, ["1999-05-01"])
         .set(Field::ReleaseDate, ["2001-02-03"])
         .set(Field::OriginalDate, ["2000"])
         .set(Field::Compilation, ["1"])
@@ -195,11 +195,11 @@ fn mp3_is_written_as_id3v24_with_picard_frames() {
 }
 
 #[test]
-fn mp4_release_date_goes_to_day_atom() {
+fn mp4_dates_use_the_day_atom_and_a_releasedate_freeform() {
     let scratch = Scratch::copy_of("silence.m4a");
     let edits = TagEdits::new()
-        .set(Field::ReleaseDate, ["2001-02-03"])
-        .set(Field::RecordingDate, ["1999"]);
+        .set(Field::Date, ["1999"])
+        .set(Field::ReleaseDate, ["2001-02-03"]);
     LoftyStore.write(&scratch.file, &edits).unwrap();
 
     let mut reader = fs::File::open(&scratch.file).unwrap();
@@ -208,7 +208,7 @@ fn mp4_release_date_goes_to_day_atom() {
     assert!(ilst.get(&AtomIdent::Fourcc(*b"\xa9day")).is_some());
     let freeform = AtomIdent::Freeform {
         mean: "com.apple.iTunes".into(),
-        name: "RECORDINGDATE".into(),
+        name: "RELEASEDATE".into(),
     };
     assert!(ilst.get(&freeform).is_some());
 }
@@ -335,7 +335,7 @@ fn mp3_ape_tag_is_folded_into_id3v2_and_removed() {
     assert_eq!(after.containers, vec![Container::Id3v2 { version: 4 }]);
     assert_eq!(after.tags.first(Field::Title), Some("From ID3"));
     assert_eq!(after.tags.first(Field::Album), Some("APE album"));
-    assert_eq!(after.tags.first(Field::ReleaseDate), Some("1998"));
+    assert_eq!(after.tags.first(Field::Date), Some("1998"));
     assert_eq!(after.tags.first(Field::Genre), Some("Jazz"));
     assert!(
         after
