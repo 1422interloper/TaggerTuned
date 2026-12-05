@@ -1,4 +1,4 @@
-//! Core library for the Tagger rewrite.
+//! Core library for TaggerTuned.
 //!
 //! This crate owns the canonical tag model (aligned with Navidrome's tag mappings),
 //! reading and writing tags, library scanning, the Navidrome conformance linter, and
@@ -6,6 +6,24 @@
 //!
 //! It deliberately has no GUI and no network dependencies, so it builds and tests on
 //! any host.
+//!
+//! # Tag model
+//!
+//! - [`Field`]: every canonical field Navidrome reads, with its aliases per format.
+//! - [`TagSet`]: one file's values by field; [`TagEdits`]: validated changes to them.
+//! - [`PartialDate`] and [`Mbid`]: typed views of date and MusicBrainz ID values.
+//! - [`store`]: reading and writing files ([`store::LoftyStore`]).
+
+mod date;
+mod field;
+mod mbid;
+pub mod store;
+mod tags;
+
+pub use date::{InvalidDate, PartialDate};
+pub use field::{Field, FieldKind, UnknownField};
+pub use mbid::{InvalidMbid, Mbid};
+pub use tags::{InvalidValue, TagEdits, TagSet};
 
 /// Version of the core library, taken from the workspace version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -1,3 +1,9 @@
 # Proper names that clippy::doc_markdown would otherwise ask to wrap in backticks.
 # ".." keeps clippy's built-in list.
-doc-valid-idents = ["MusicBrainz", "AcoustID", "ReplayGain", "OpenAI", "..",]
+doc-valid-idents = ["MusicBrainz", "AcoustID", "ReplayGain", "OpenAI",
+    "ID3v1",
+    "ID3v2",
+    "APEv2",
+    "TagLib",
+    "WavPack",
+    "TaggerTuned", "..",]

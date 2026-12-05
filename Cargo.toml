@@ -18,6 +18,9 @@ default-members = [
 ]
 
 [workspace.package]
+# Semantic Versioning (MAJOR.MINOR.PATCH), one version for the whole workspace, released as
+# git tags `vX.Y.Z`. While below 1.0.0, MINOR is bumped for new features or breaking changes
+# and PATCH for fixes; 1.0.0 is the first release that meets the v1 scope.
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"

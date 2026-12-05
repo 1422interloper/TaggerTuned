@@ -1,8 +1,10 @@
 # TaggerTuned
 
 A music tagger for Linux, rewritten in Rust and packaged as a sandboxed Flatpak.
-It's built to tidy large music libraries and fill in their metadata according to the
-[Navidrome tagging guidelines](https://www.navidrome.org/docs/usage/library/tagging/).
+It's a general-purpose tagger for tidying large music libraries and filling in their
+metadata, whichever player or server you use. [Navidrome](https://www.navidrome.org/)
+gets first-party support: an optional checker for its
+[tagging guidelines](https://www.navidrome.org/docs/usage/library/tagging/).
 
 TaggerTuned is a fork and full rewrite of [Nickvision Tagger](https://github.com/NickvisionApps/Tagger).
 The rewrite aims for:
@@ -10,19 +12,21 @@ The rewrite aims for:
 - **Security:** memory-safe Rust, a minimal Flatpak sandbox, a strict dependency
   policy, and treating every file and network response as untrusted input.
 - **Maintainability:** a small, well-tested codebase with few dependencies.
-- **Navidrome-ready output:** tags written so that albums group correctly, artists link
-  properly and dates sort correctly in [Navidrome](https://www.navidrome.org/).
+- **Standard, interoperable tags:** the field names MusicBrainz Picard writes, so
+  files work across players and servers.
+- **First-party Navidrome support:** tags written so that albums group correctly,
+  artists link properly and dates sort correctly in Navidrome.
 
-> **Status: early development.** The workspace, toolchain, dependency policy and CI are
-> in place. Tag reading and writing is the next piece being built. The app isn't usable
-> for tagging yet. The original .NET application lives in [`legacy/`](legacy/) for
+> **Status: early development.** The core library can read and write tags in every
+> supported format. Library scanning, the Navidrome checks and the user interfaces are still to come, so the app isn't usable for tagging
+> yet. The original .NET application lives in [`legacy/`](legacy/) for
 > reference while porting.
 
 ## Planned features
 
 - Read and edit tags for many files at once, across subfolders (MP3, FLAC, Ogg Vorbis,
   Opus, M4A/AAC, WAV, AIFF, APE, WavPack). WMA isn't supported in the first release.
-- A **Navidrome conformance checker** that finds the tagging problems that split albums
+- An optional **Navidrome conformance checker** that finds the tagging problems that split albums
   or mis-credit artists (inconsistent album artists, missing compilation flags, mixed-up
   release and recording dates, multi-artist strings without proper multi-value tags) and
   suggests fixes.
@@ -81,6 +85,11 @@ once the Flatpak manifest lands.
 | `crates/tagger-cli` | The `taggertuned-cli` command-line tool |
 | `crates/tagger-gtk` | The `taggertuned` GTK 4 / libadwaita desktop app |
 | `legacy/` | The original C#/.NET Nickvision Tagger, kept for reference until the rewrite reaches parity |
+
+## Versioning
+
+TaggerTuned follows [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`).
+Until 1.0.0, minor releases may contain breaking changes; patch releases only fix bugs.
 
 ## Credits
 
