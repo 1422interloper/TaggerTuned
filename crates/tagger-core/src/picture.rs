@@ -250,6 +250,27 @@ impl Picture {
         Arc::clone(&self.data)
     }
 
+    /// The image's width and height in pixels, from its header (see [`image_dimensions`]).
+    #[must_use]
+    pub fn dimensions(&self) -> Option<(u32, u32)> {
+        image_dimensions(&self.data)
+    }
+
+    /// A file extension for exporting the image (`jpg`, `png`…), from its content, else its
+    /// MIME type.
+    #[must_use]
+    pub fn extension(&self) -> Option<&'static str> {
+        let mime = sniff_mime(&self.data).unwrap_or(self.mime.as_str());
+        Some(match mime.to_ascii_lowercase().as_str() {
+            "image/jpeg" | "image/jpg" => "jpg",
+            "image/png" => "png",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            "image/bmp" => "bmp",
+            _ => return None,
+        })
+    }
+
     /// The content hash of [`Picture::data`].
     #[must_use]
     pub fn hash(&self) -> PictureHash {
@@ -288,6 +309,47 @@ impl fmt::Debug for Picture {
             .field("hash", &self.hash)
             .finish()
     }
+}
+
+/// An image's width and height in pixels, read from its header without decoding it:
+/// JPEG, PNG, WebP, GIF and BMP. `None` for other formats or a header that doesn't parse.
+#[must_use]
+pub fn image_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    use lofty::picture::PictureInformation;
+    let le16 = |at: usize| {
+        Some(u32::from(u16::from_le_bytes(
+            data.get(at..at + 2)?.try_into().ok()?,
+        )))
+    };
+    let le24 = |at: usize| {
+        let b = data.get(at..at + 3)?;
+        Some(u32::from(b[0]) | u32::from(b[1]) << 8 | u32::from(b[2]) << 16)
+    };
+    let le32 = |at: usize| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    let dims = match sniff_mime(data)? {
+        "image/jpeg" => {
+            let info = PictureInformation::from_jpeg(data).ok()?;
+            (info.width, info.height)
+        }
+        "image/png" => {
+            let info = PictureInformation::from_png(data).ok()?;
+            (info.width, info.height)
+        }
+        "image/gif" => (le16(6)?, le16(8)?),
+        // Height is negative for top-down bitmaps.
+        "image/bmp" => (le32(18)?, le32(22)?.cast_signed().unsigned_abs()),
+        "image/webp" => match data.get(12..16)? {
+            b"VP8 " => (le16(26)? & 0x3fff, le16(28)? & 0x3fff),
+            b"VP8L" if data.get(20) == Some(&0x2f) => {
+                let bits = le32(21)?;
+                ((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1)
+            }
+            b"VP8X" => (le24(24)? + 1, le24(27)? + 1),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    (dims.0 > 0 && dims.1 > 0).then_some(dims)
 }
 
 /// The MIME type of common image formats, from their magic bytes.
@@ -425,6 +487,38 @@ mod tests {
         assert!(Picture::new("image/png", "", Vec::new()).is_err());
         assert!(Picture::new("image/p\u{e9}", "", &jpeg[..]).is_err());
         assert!(Picture::new("image/png", "a\0b", &jpeg[..]).is_err());
+    }
+
+    #[test]
+    fn dimensions_from_headers() {
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&[0x58, 0x02, 0x2c, 0x01]); // 600 × 300
+        assert_eq!(image_dimensions(&gif), Some((600, 300)));
+
+        let mut bmp = vec![0; 26];
+        bmp[..2].copy_from_slice(b"BM");
+        bmp[18..22].copy_from_slice(&500_i32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&(-400_i32).to_le_bytes());
+        assert_eq!(image_dimensions(&bmp), Some((500, 400)));
+
+        // Extended WebP: canvas size minus one, 24-bit little-endian.
+        let mut webp = b"RIFF\0\0\0\0WEBPVP8X".to_vec();
+        webp.extend_from_slice(&[0; 8]);
+        webp.extend_from_slice(&[0xaf, 0x04, 0x00, 0xaf, 0x04, 0x00]); // 1200 × 1200
+        assert_eq!(image_dimensions(&webp), Some((1200, 1200)));
+
+        // Lossless WebP: 14-bit width and height minus one after the 0x2f signature.
+        let bits: u32 = 0x3e7 | (0x1f3 << 14); // 999, 499
+        let mut lossless = b"RIFF\0\0\0\0WEBPVP8L\0\0\0\0\x2f".to_vec();
+        lossless.extend_from_slice(&bits.to_le_bytes());
+        assert_eq!(image_dimensions(&lossless), Some((1000, 500)));
+
+        assert_eq!(image_dimensions(b"not an image"), None);
+        let p = Picture::from_image("", gif).unwrap();
+        assert_eq!(
+            (p.dimensions(), p.extension()),
+            (Some((600, 300)), Some("gif"))
+        );
     }
 
     #[test]

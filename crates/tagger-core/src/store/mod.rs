@@ -177,6 +177,15 @@ impl FileTags {
         custom
     }
 
+    /// The picture shown as the cover: the first front cover, or failing that the first
+    /// picture of kind [`PictureKind::Other`]. Many encoders store the cover untyped, and
+    /// the original Tagger showed such a picture as the front cover too.
+    #[must_use]
+    pub fn cover(&self) -> Option<&PictureInfo> {
+        let first = |kind| self.pictures.iter().find(|p| p.kind == kind);
+        first(PictureKind::FrontCover).or_else(|| first(PictureKind::Other))
+    }
+
     /// The current values of a field or custom tag; empty if absent.
     #[must_use]
     pub fn values(&self, key: &TagKey) -> Vec<String> {

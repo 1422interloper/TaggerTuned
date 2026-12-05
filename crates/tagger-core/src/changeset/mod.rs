@@ -157,6 +157,34 @@ impl Changeset {
         self.set_pictures(path, kind, Vec::new(), source)
     }
 
+    /// Propose a new cover for a file (`None` to remove it), as the editor's front-cover
+    /// slot does: it sets the front cover and, when the cover shown was an untyped picture
+    /// ([`FileTags::cover`]), also removes that picture, so the file isn't left with the old
+    /// cover beside the new one. Pictures of other kinds are left alone.
+    ///
+    /// [`FileTags::cover`]: crate::store::FileTags::cover
+    pub fn set_cover(
+        &mut self,
+        path: impl Into<PathBuf>,
+        current: &crate::store::FileTags,
+        cover: Option<Picture>,
+        source: Source,
+    ) -> &mut Self {
+        let path = path.into();
+        let untyped = current
+            .cover()
+            .is_some_and(|c| c.kind == PictureKind::Other);
+        if untyped {
+            self.remove_pictures(path.clone(), PictureKind::Other, source);
+        }
+        self.set_pictures(
+            path,
+            PictureKind::FrontCover,
+            cover.into_iter().collect(),
+            source,
+        )
+    }
+
     /// Drop the proposal for one field or custom tag. Returns whether there was one.
     pub fn discard(&mut self, path: &Path, key: impl Into<TagKey>) -> bool {
         self.discard_where(path, |p| p.fields.remove(&key.into()).is_some())

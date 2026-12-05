@@ -482,3 +482,47 @@ fn cover_conflicts_and_lost_copies_are_reported() {
         [(a.file.clone(), PictureKind::FrontCover)]
     );
 }
+
+/// A file whose only picture is untyped ("Other") shows it as the cover. Replacing the
+/// cover through `set_cover` leaves just the new front cover, and undo brings the untyped
+/// original back.
+#[test]
+fn set_cover_replaces_an_untyped_cover() {
+    let untyped = Picture::from_image("", png(300, 300, 800)).unwrap();
+    let new = Picture::from_image("", png(600, 600, 1600)).unwrap();
+    let flac = Scratch::copy_of("silence.flac");
+    tag(
+        &flac.file,
+        &TagEdits::new().set_pictures(PictureKind::Other, vec![untyped.clone()]),
+    );
+    let current = LoftyStore.read(&flac.file).unwrap();
+    assert_eq!(current.cover().map(|c| c.kind), Some(PictureKind::Other));
+
+    let journal_dir = TempDir::new();
+    let journal = Journal::open(&journal_dir.0).unwrap();
+    let mut changes = Changeset::new();
+    changes.set_cover(&flac.file, &current, Some(new.clone()), Source::Manual);
+    let preview = changes.preview(&LoftyStore);
+    assert_eq!(preview.change_count(), 2, "{preview}");
+    let report = apply(&preview, &LoftyStore, &journal, &ApplyOptions::default());
+    assert_eq!(report.applied(), 1);
+    assert_eq!(
+        LoftyStore.read_pictures(&flac.file).unwrap(),
+        [(PictureKind::FrontCover, new.clone())]
+    );
+    assert_eq!(new.dimensions(), Some((600, 600)));
+
+    let plan = journal
+        .undo_plan(report.batch.as_ref().unwrap(), &LoftyStore)
+        .unwrap();
+    apply(
+        &plan.changes.preview(&LoftyStore),
+        &LoftyStore,
+        &journal,
+        &ApplyOptions::default(),
+    );
+    assert_eq!(
+        LoftyStore.read_pictures(&flac.file).unwrap(),
+        [(PictureKind::Other, untyped)]
+    );
+}
