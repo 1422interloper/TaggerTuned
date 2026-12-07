@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 pub use cache::{CacheError, cache_file_name};
 pub use read::ScanProgress;
 pub use walk::Stamp;
+pub(crate) use walk::cover_images;
 
 use crate::field::Field;
 use crate::mbid::Mbid;

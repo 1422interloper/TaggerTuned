@@ -24,6 +24,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use super::folder;
 use super::pictures::{self, PictureStore};
 use super::preview::{FieldDiff, PictureDiff};
 use super::{Changeset, Source};
@@ -85,6 +86,11 @@ pub struct UndoPlan {
     /// Pictures that can't be restored because their saved copies are missing or damaged
     /// (see [`Journal`]'s picture store).
     pub lost_pictures: Vec<(PathBuf, PictureKind)>,
+    /// Folder images changed again since the batch, likewise left alone.
+    pub folder_conflicts: Vec<PathBuf>,
+    /// Folder images whose old content can't be restored, its saved copy being missing or
+    /// damaged.
+    pub lost_folder_images: Vec<PathBuf>,
     /// Files that couldn't be read.
     pub unreadable: Vec<(PathBuf, TagError)>,
     /// Set if the batch was already undone.
@@ -163,6 +169,16 @@ enum Record {
         tags: BTreeMap<String, Vec<String>>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         pictures: PictureSnapshot,
+    },
+    /// A folder image, written before it's replaced (or created, or removed): its old
+    /// content, saved first, and its new content.
+    Folder {
+        #[serde(flatten)]
+        path: EncodedPath,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<PictureRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<PictureRef>,
     },
     /// Appended when a later batch undoes this one.
     Undone { by: String },
@@ -311,6 +327,30 @@ impl BatchWriter {
         })
     }
 
+    /// Record a folder image about to be written: its old content (saved to the picture
+    /// store first) and its new content. The write is a single atomic rename, so there's
+    /// no separate record of the result: undo compares the file with both.
+    pub(super) fn folder(
+        &mut self,
+        file: &Path,
+        before: Option<&Picture>,
+        after: Option<&Picture>,
+    ) -> Result<(), JournalError> {
+        if let Some(picture) = before {
+            let dir = self
+                .path
+                .parent()
+                .unwrap_or(Path::new(""))
+                .join(pictures::DIR);
+            self.pictures.put(picture).map_err(io_err(&dir))?;
+        }
+        self.append(&Record::Folder {
+            path: EncodedPath::new(file),
+            before: before.map(Picture::to_ref),
+            after: after.map(Picture::to_ref),
+        })
+    }
+
     /// Record a file's tags as read back after the write, and its pictures of the kinds
     /// that were changed.
     pub(super) fn after(
@@ -389,6 +429,8 @@ struct Batch {
     summary: BatchSummary,
     /// Per file, in the order written.
     files: Vec<FileRecord>,
+    /// Folder images: the file, its content before, and after.
+    folders: Vec<(PathBuf, Option<PictureRef>, Option<PictureRef>)>,
 }
 
 /// One file's record in a batch: its state before, and after (as read back, or as
@@ -435,6 +477,25 @@ impl Pending {
             pictures_intended: picture_changes,
             pictures_after: None,
         })
+    }
+}
+
+impl Pending {
+    /// The finished record, counted in `summary` as written or interrupted. An
+    /// interrupted file's state after is taken to be the intended one.
+    fn finish(self, summary: &mut BatchSummary) -> FileRecord {
+        if self.after.is_some() {
+            summary.files += 1;
+        } else {
+            summary.interrupted += 1;
+        }
+        FileRecord {
+            path: self.path,
+            before: self.before,
+            after: self.after.unwrap_or(self.intended),
+            pictures_before: self.pictures_before,
+            pictures_after: self.pictures_after.unwrap_or(self.pictures_intended),
+        }
     }
 }
 
@@ -632,6 +693,8 @@ impl Journal {
             conflicts: Vec::new(),
             picture_conflicts: Vec::new(),
             lost_pictures: Vec::new(),
+            folder_conflicts: Vec::new(),
+            lost_folder_images: Vec::new(),
             unreadable: Vec::new(),
             already_undone_by: batch.summary.undone_by,
         };
@@ -687,6 +750,9 @@ impl Journal {
                 plan.conflicts.push((path, conflicts));
             }
         }
+        for (file, before, after) in batch.folders {
+            undo_folder(&mut plan, file, &saved, before.as_ref(), after.as_ref());
+        }
         Ok(plan)
     }
 
@@ -730,6 +796,7 @@ impl Journal {
             undone_by: None,
         };
 
+        let mut folders = Vec::new();
         // Per path: tags before, and tags after (recorded, or reconstructed from the
         // intended changes when the write's outcome wasn't recorded).
         let mut files: Vec<Pending> = Vec::new();
@@ -761,29 +828,57 @@ impl Journal {
                     entry.after = Some(after);
                     entry.pictures_after = Some(pictures);
                 }
+                Record::Folder {
+                    path,
+                    before,
+                    after,
+                } => {
+                    let file = path.decode().map_err(|m| corrupt(line, m))?;
+                    summary.files += 1;
+                    folders.push((file, before, after));
+                }
                 Record::Undone { by } => summary.undone_by = Some(parse_id(line, by)?),
                 Record::Batch { .. } => return Err(corrupt(line, "second batch header".into())),
             }
         }
 
-        let files = files
-            .into_iter()
-            .map(|p| {
-                if p.after.is_some() {
-                    summary.files += 1;
-                } else {
-                    summary.interrupted += 1;
-                }
-                FileRecord {
-                    path: p.path,
-                    before: p.before,
-                    after: p.after.unwrap_or(p.intended),
-                    pictures_before: p.pictures_before,
-                    pictures_after: p.pictures_after.unwrap_or(p.pictures_intended),
-                }
-            })
-            .collect();
-        Ok(Batch { summary, files })
+        let files = files.into_iter().map(|p| p.finish(&mut summary)).collect();
+        Ok(Batch {
+            summary,
+            files,
+            folders,
+        })
+    }
+}
+
+/// Add to `plan` what restoring a folder image takes: its old content (or removing it, if
+/// the batch created it), provided the file still holds what the batch wrote. If it still
+/// holds the old content, the write never happened and there's nothing to do.
+fn undo_folder(
+    plan: &mut UndoPlan,
+    file: PathBuf,
+    saved: &PictureStore,
+    before: Option<&PictureRef>,
+    after: Option<&PictureRef>,
+) {
+    let now = match folder::current(&file) {
+        Ok(now) => now,
+        Err(error) => {
+            plan.unreadable.push((file, error.into_tag_error()));
+            return;
+        }
+    };
+    if folder::matches(now.as_ref(), before) {
+        return;
+    }
+    if !folder::matches(now.as_ref(), after) {
+        plan.folder_conflicts.push(file);
+        return;
+    }
+    match before.map(|r| saved.get(r)) {
+        Some(Some(old)) => plan.changes.restore_folder_image(file, Some(old)),
+        Some(None) => plan.lost_folder_images.push(file),
+        None => plan.changes.restore_folder_image(file, None),
     }
 }
 
@@ -841,6 +936,9 @@ fn referred_pictures(record: &Record) -> Vec<PictureHash> {
             ..
         } => vec![pictures, picture_changes],
         Record::After { pictures, .. } => vec![pictures],
+        Record::Folder { before, after, .. } => {
+            return before.iter().chain(after).map(|r| r.hash).collect();
+        }
         Record::Batch { .. } | Record::Undone { .. } => Vec::new(),
     };
     snapshots

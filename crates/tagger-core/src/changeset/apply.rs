@@ -3,6 +3,7 @@
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
+use super::folder::{self, FolderDiff};
 use super::journal::{BatchWriter, PictureSnapshot};
 use super::{BatchId, FileDiff, Journal, JournalError, Preview};
 use crate::picture::{Picture, PictureKind, PictureRef};
@@ -63,7 +64,8 @@ pub enum FileOutcome {
     Conflict {
         /// The fields and custom tags that no longer match the preview's "before" values.
         keys: Vec<TagKey>,
-        /// Likewise for picture kinds.
+        /// Likewise for picture kinds. A folder image that changed since the preview is
+        /// reported as its front cover.
         pictures: Vec<PictureKind>,
     },
     /// Not written.
@@ -99,7 +101,11 @@ impl ApplyReport {
 /// For each file: re-read it and skip it as a [`FileOutcome::Conflict`] if any field or
 /// picture kind it touches no longer holds what the preview showed; record its current
 /// tags in the journal (flushed to disk), saving the pictures about to be replaced; write
-/// it with [`TagStore::write_atomic`]; then record the tags read back. Files are written one at a time, never in parallel: lofty holds a whole
+/// it with [`TagStore::write_atomic`]; then record the tags read back. Folder images come
+/// after the files, the same way: checked against the preview, their old content saved,
+/// then replaced atomically.
+///
+/// Files are written one at a time, never in parallel: lofty holds a whole
 /// WAV file in memory while writing it.
 pub fn apply(
     preview: &Preview,
@@ -123,9 +129,21 @@ pub fn apply_with_progress(
 ) -> ApplyReport {
     let mut report = ApplyReport::default();
     let mut batch: Option<BatchWriter> = None;
-    let total = preview.diffs().count();
-    for (i, diff) in preview.diffs().enumerate() {
-        let outcome = match apply_file(diff, store, journal, options, &mut batch) {
+    let work: Vec<Work<'_>> = preview
+        .diffs()
+        .map(Work::File)
+        .chain(preview.folder_diffs().map(Work::Folder))
+        .collect();
+    let total = work.len();
+    for (i, item) in work.into_iter().enumerate() {
+        let (path, result) = match item {
+            Work::File(diff) => (
+                &diff.path,
+                apply_file(diff, store, journal, options, &mut batch),
+            ),
+            Work::Folder(diff) => (&diff.file, apply_folder(diff, journal, options, &mut batch)),
+        };
+        let outcome = match result {
             Ok(outcome) => outcome,
             Err(error) => {
                 report.stopped = Some(error);
@@ -135,10 +153,10 @@ pub fn apply_with_progress(
         let flow = progress(Progress {
             done: i + 1,
             total,
-            path: &diff.path,
+            path,
             outcome: &outcome,
         });
-        report.files.push((diff.path.clone(), outcome));
+        report.files.push((path.clone(), outcome));
         if flow.is_break() && i + 1 < total {
             report.cancelled = true;
             break;
@@ -151,6 +169,48 @@ pub fn apply_with_progress(
         report.stopped = Some(error);
     }
     report
+}
+
+/// One thing to write: a file's tags, or a folder image.
+enum Work<'a> {
+    File(&'a FileDiff),
+    Folder(&'a FolderDiff),
+}
+
+fn begin<'b>(
+    journal: &Journal,
+    options: &ApplyOptions,
+    batch: &'b mut Option<BatchWriter>,
+) -> Result<&'b mut BatchWriter, JournalError> {
+    Ok(match batch {
+        Some(writer) => writer,
+        None => batch.insert(journal.begin(options.label.as_deref(), options.undoes.as_ref())?),
+    })
+}
+
+/// Write a folder image, unless it changed since the preview (a conflict on the front
+/// cover).
+fn apply_folder(
+    diff: &FolderDiff,
+    journal: &Journal,
+    options: &ApplyOptions,
+    batch: &mut Option<BatchWriter>,
+) -> Result<FileOutcome, JournalError> {
+    let now = match folder::current(&diff.file) {
+        Ok(now) => now,
+        Err(error) => return Ok(FileOutcome::Failed(error.into_tag_error())),
+    };
+    if !folder::matches(now.as_ref(), diff.before.as_ref()) {
+        return Ok(FileOutcome::Conflict {
+            keys: Vec::new(),
+            pictures: vec![PictureKind::FrontCover],
+        });
+    }
+    begin(journal, options, batch)?.folder(&diff.file, now.as_ref(), diff.after.as_ref())?;
+    Ok(match folder::write(&diff.file, diff.after.as_ref()) {
+        Ok(()) => FileOutcome::Applied { notes: Vec::new() },
+        Err(error) => FileOutcome::Failed(TagError::io(&diff.file, error)),
+    })
 }
 
 fn refs_of(pictures: &[(PictureKind, Picture)], kind: PictureKind) -> Vec<PictureRef> {
@@ -203,10 +263,7 @@ fn apply_file(
         });
     }
 
-    let writer = match batch {
-        Some(writer) => writer,
-        None => batch.insert(journal.begin(options.label.as_deref(), options.undoes.as_ref())?),
-    };
+    let writer = begin(journal, options, batch)?;
     writer.before(path, &current, &diff.fields, &pictures, &diff.pictures)?;
 
     let mut edits = TagEdits::new();

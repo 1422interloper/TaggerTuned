@@ -12,6 +12,7 @@
 
 mod apply;
 mod atomic;
+pub(crate) use atomic::write_file;
 mod flac;
 mod lofty_store;
 mod memory;

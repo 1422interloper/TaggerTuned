@@ -16,9 +16,13 @@
 //!    old values, which goes through the same preview and apply steps. Pictures a batch
 //!    replaced or removed are kept in the journal's picture store, so they come back too.
 //!
+//! A changeset can also set an album folder's image ([`Changeset::set_folder_cover`]),
+//! with the same preview, conflict check, journal and undo.
+//!
 //! [`TagStore::write_atomic`]: crate::store::TagStore::write_atomic
 
 mod apply;
+mod folder;
 mod journal;
 mod pictures;
 mod preview;
@@ -27,6 +31,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub use apply::{ApplyOptions, ApplyReport, FileOutcome, Progress, apply, apply_with_progress};
+pub use folder::{FolderChange, FolderDiff, FolderError, FolderPreview};
 pub use journal::{
     BatchId, BatchSummary, InvalidBatchId, Journal, JournalError, PruneSummary, UndoPlan,
 };
@@ -91,6 +96,7 @@ impl Proposals {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Changeset {
     files: BTreeMap<PathBuf, Proposals>,
+    folders: BTreeMap<PathBuf, FolderChange>,
 }
 
 impl Changeset {
@@ -187,6 +193,47 @@ impl Changeset {
         )
     }
 
+    /// Propose a folder image for an album folder: the picture players show for the
+    /// folder. The preview picks the file, overwriting the image players already show from
+    /// the folder (`cover.*`, then `folder.*`, then `front.*`) under its own name, or
+    /// creating `cover.jpg`, and converts the picture to suit it. Fit the picture first
+    /// ([`Picture::fitted`]) to limit its size.
+    pub fn set_folder_cover(
+        &mut self,
+        folder: impl Into<PathBuf>,
+        picture: Picture,
+        source: Source,
+    ) -> &mut Self {
+        let change = FolderChange {
+            picture: Some(picture),
+            file: None,
+            source,
+        };
+        self.folders.insert(folder.into(), change);
+        self
+    }
+
+    /// Restore an image file's exact content, or remove it (`None`), for undo.
+    pub(super) fn restore_folder_image(&mut self, file: PathBuf, picture: Option<Picture>) {
+        let folder = file.parent().unwrap_or(Path::new("")).to_owned();
+        let change = FolderChange {
+            picture,
+            file: Some(file),
+            source: Source::Undo,
+        };
+        self.folders.insert(folder, change);
+    }
+
+    /// Drop the proposal for a folder image. Returns whether there was one.
+    pub fn discard_folder(&mut self, folder: &Path) -> bool {
+        self.folders.remove(folder).is_some()
+    }
+
+    /// The folder image proposals, by folder.
+    pub fn folders(&self) -> impl Iterator<Item = (&Path, &FolderChange)> {
+        self.folders.iter().map(|(folder, c)| (folder.as_path(), c))
+    }
+
     /// Drop the proposal for one field or custom tag. Returns whether there was one.
     pub fn discard(&mut self, path: &Path, key: impl Into<TagKey>) -> bool {
         self.discard_where(path, |p| p.fields.remove(&key.into()).is_some())
@@ -221,12 +268,13 @@ impl Changeset {
             ours.fields.extend(theirs.fields);
             ours.pictures.extend(theirs.pictures);
         }
+        self.folders.extend(other.folders);
     }
 
     /// Whether nothing is proposed.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.files.is_empty()
+        self.files.is_empty() && self.folders.is_empty()
     }
 
     /// Number of files with proposals.
@@ -235,10 +283,10 @@ impl Changeset {
         self.files.len()
     }
 
-    /// Number of field and picture changes across all files.
+    /// Number of field, picture and folder image changes.
     #[must_use]
     pub fn change_count(&self) -> usize {
-        self.files.values().map(Proposals::len).sum()
+        self.files.values().map(Proposals::len).sum::<usize>() + self.folders.len()
     }
 
     /// The field proposals, by file then field (canonical fields first, then custom tags).

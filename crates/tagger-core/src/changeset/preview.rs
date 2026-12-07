@@ -3,6 +3,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use super::folder::{self, FolderDiff, FolderPreview};
 use super::{Changeset, Source};
 use crate::picture::{Picture, PictureKind, PictureRef};
 use crate::store::{AudioFormat, TagError, TagStore, picture_support, prepare_pictures};
@@ -16,6 +17,7 @@ use crate::tags::TagKey;
 #[derive(Debug, Default)]
 pub struct Preview {
     files: Vec<FilePreview>,
+    folders: Vec<FolderPreview>,
 }
 
 /// One file in a [`Preview`].
@@ -95,7 +97,12 @@ pub(super) fn build(changes: &Changeset, store: &impl TagStore) -> Preview {
     for (path, proposals) in &changes.files {
         files.push(preview_file(path, proposals, changes, store));
     }
-    Preview { files }
+    let folders = changes
+        .folders
+        .iter()
+        .map(|(dir, change)| folder::preview(dir, change))
+        .collect();
+    Preview { files, folders }
 }
 
 fn preview_file(
@@ -214,18 +221,41 @@ impl Preview {
         })
     }
 
-    /// Number of field and picture changes that would be written.
+    /// What the preview found for each proposed folder image, in folder order.
+    #[must_use]
+    pub fn folders(&self) -> &[FolderPreview] {
+        &self.folders
+    }
+
+    /// The folder images that would change.
+    pub fn folder_diffs(&self) -> impl Iterator<Item = &FolderDiff> {
+        self.folders.iter().filter_map(|f| match f {
+            FolderPreview::Changes(diff) => Some(diff),
+            _ => None,
+        })
+    }
+
+    /// Number of field, picture and folder image changes that would be written.
     #[must_use]
     pub fn change_count(&self) -> usize {
         self.diffs()
             .map(|d| d.fields.len() + d.pictures.len())
-            .sum()
+            .sum::<usize>()
+            + self.folder_diffs().count()
     }
 
     /// Whether applying would write nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.diffs().next().is_none()
+        self.diffs().next().is_none() && self.folder_diffs().next().is_none()
+    }
+
+    /// Reject the change to a folder's image. Returns whether there was one.
+    pub fn reject_folder(&mut self, folder: &Path) -> bool {
+        let before = self.folders.len();
+        self.folders
+            .retain(|f| !(matches!(f, FolderPreview::Changes(_)) && f.folder() == folder));
+        self.folders.len() != before
     }
 
     /// Reject one field's or custom tag's change. Returns whether there was one.
@@ -368,11 +398,31 @@ impl fmt::Display for Preview {
                 }
             }
         }
+        for folder in &self.folders {
+            match folder {
+                FolderPreview::Changes(d) => {
+                    let before: Vec<PictureRef> = d.before.iter().cloned().collect();
+                    let after: Vec<PictureRef> = d.after.iter().map(Picture::to_ref).collect();
+                    writeln!(f, "{}", d.file.display())?;
+                    writeln!(
+                        f,
+                        "  folder image: {} → {}",
+                        Pictures(&before, "(none)"),
+                        Pictures(&after, "(removed)")
+                    )?;
+                }
+                FolderPreview::Unchanged(_) => unchanged += 1,
+                FolderPreview::Failed { error, .. } => {
+                    failed += 1;
+                    writeln!(f, "! {error}")?;
+                }
+            }
+        }
         write!(
             f,
             "{} to {}",
             Count(self.change_count(), "change"),
-            Count(self.diffs().count(), "file")
+            Count(self.diffs().count() + self.folder_diffs().count(), "file")
         )?;
         if unchanged > 0 {
             write!(f, ", {unchanged} already up to date")?;

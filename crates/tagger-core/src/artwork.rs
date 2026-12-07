@@ -303,6 +303,39 @@ impl Picture {
     }
 }
 
+/// `picture` as the content of an image file named with `extension` (`jpg`, `jpeg`, `png`
+/// or `webp`, any case): its own bytes if it's already in that format, else re-encoded
+/// (JPEG via [`Fit::FOLDER`], WebP lossless). Always decoded first, so damaged images
+/// are refused.
+pub(crate) fn for_extension(picture: &Picture, extension: &str) -> Result<Picture, ArtError> {
+    let (mime, format) = match extension.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => return picture.fitted(Fit::FOLDER),
+        "png" => ("image/png", ImageFormat::Png),
+        "webp" => ("image/webp", ImageFormat::WebP),
+        _ => return Err(ArtError::Unsupported),
+    };
+    let art = picture.decode()?;
+    if sniff_mime(picture.data()) == Some(mime) {
+        return Ok(Picture::from_file(
+            mime.to_owned(),
+            picture.description().to_owned(),
+            picture.shared_data(),
+        ));
+    }
+    // The WebP encoder takes 8-bit RGB(A) only.
+    let image = if format == ImageFormat::WebP {
+        DynamicImage::ImageRgba8(art.image.to_rgba8())
+    } else {
+        art.image
+    };
+    let mut out = Cursor::new(Vec::new());
+    image
+        .write_to(&mut out, format)
+        .map_err(|e| ArtError::Encode(e.to_string()))?;
+    Picture::new(mime, picture.description(), out.into_inner())
+        .map_err(|e| ArtError::Encode(e.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,5 +530,24 @@ mod tests {
             broken.fitted(Fit::EMBED),
             Err(ArtError::Corrupt(_))
         ));
+    }
+
+    #[test]
+    fn folder_images_match_their_extension() {
+        let jpeg = Picture::from_image("", encode(&halves(60, 40), ImageFormat::Jpeg)).unwrap();
+        assert_eq!(for_extension(&jpeg, "JPG").unwrap(), jpeg, "kept as is");
+        let png = for_extension(&jpeg, "png").unwrap();
+        assert_eq!(
+            (png.mime(), png.dimensions()),
+            ("image/png", Some((60, 40)))
+        );
+        assert_eq!(for_extension(&png, "png").unwrap().data(), png.data());
+        let webp = for_extension(&jpeg, "webp").unwrap();
+        assert_eq!(
+            (webp.mime(), webp.dimensions()),
+            ("image/webp", Some((60, 40)))
+        );
+        assert_eq!(for_extension(&png, "jpeg").unwrap().mime(), "image/jpeg");
+        assert_eq!(for_extension(&png, "gif"), Err(ArtError::Unsupported));
     }
 }

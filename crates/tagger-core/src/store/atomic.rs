@@ -68,6 +68,41 @@ pub(crate) fn replace(
     Ok(outcome)
 }
 
+/// Write `data` to `path` crash-safely: to a temporary file beside it, flushed to disk,
+/// then renamed over it. An existing file's permission bits are kept; a new file gets the
+/// usual ones (0666 less the umask). A symbolic link or other non-regular file at `path`
+/// is refused rather than replaced.
+pub(crate) fn write_file(path: &Path, data: &[u8]) -> io::Result<()> {
+    let existing = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Some(meta),
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let (mut file, temp) = TempCopy::create(dir)?;
+    io::Write::write_all(&mut file, data)?;
+    if let Some(meta) = existing {
+        fs::set_permissions(&temp.path, meta.permissions())?;
+    }
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temp.path, path)?;
+    temp.persisted();
+    if let Ok(dir) = File::open(dir) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
 /// A temporary copy of a file, deleted on drop unless it was renamed into place.
 struct TempCopy {
     path: PathBuf,
@@ -76,25 +111,29 @@ struct TempCopy {
 
 impl TempCopy {
     fn new(original: &Path, dir: &Path, meta: &fs::Metadata) -> Result<Self, TagError> {
+        let (mut file, temp) = Self::create(dir).map_err(|e| TagError::io(original, e))?;
+        let copy = File::open(original).and_then(|mut source| io::copy(&mut source, &mut file));
+        copy.map_err(|e| TagError::io(original, e))?;
+        fs::set_permissions(&temp.path, meta.permissions())
+            .map_err(|e| TagError::io(original, e))?;
+        Ok(temp)
+    }
+
+    /// A new, empty temporary file in `dir`.
+    fn create(dir: &Path) -> io::Result<(File, Self)> {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         loop {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             // Short and independent of the original name, so it can't exceed NAME_MAX. The
-            // extension keeps library scanners from treating it as audio.
+            // extension keeps library scanners from treating it as audio or art.
             let mut name = OsString::from(".taggertuned-");
             name.push(format!("{}-{n}.tmp", std::process::id()));
             let path = dir.join(name);
-            let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(file) => file,
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(TagError::io(original, e)),
-            };
-            let temp = Self { path, keep: false };
-            let copy = File::open(original).and_then(|mut source| io::copy(&mut source, &mut file));
-            copy.map_err(|e| TagError::io(original, e))?;
-            fs::set_permissions(&temp.path, meta.permissions())
-                .map_err(|e| TagError::io(original, e))?;
-            return Ok(temp);
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(file) => return Ok((file, Self { path, keep: false })),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
         }
     }
 

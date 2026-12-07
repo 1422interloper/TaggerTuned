@@ -91,6 +91,18 @@ pub(super) fn walk(root: &Path) -> io::Result<Walk> {
     Ok(walk)
 }
 
+/// The folder images in `dir` that players use as album art, the one they show first
+/// first: cover, then folder, then front. Only regular files count, not symbolic links.
+pub(crate) fn cover_images(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut covers: Vec<PathBuf> = read_dir_sorted(dir)?
+        .into_iter()
+        .filter(|(path, meta)| meta.file_type().is_file() && is_cover(path))
+        .map(|(path, _)| path)
+        .collect();
+    covers.sort_by_key(|p| cover_rank(p));
+    Ok(covers)
+}
+
 fn read_dir_sorted(dir: &Path) -> io::Result<Vec<(PathBuf, fs::Metadata)>> {
     let mut entries = Vec::new();
     for entry in fs::read_dir(dir)? {
