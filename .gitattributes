@@ -7,6 +7,19 @@
 *.ico binary
 *.pdf binary
 *.exe binary
+# Audio (test fixtures): never line-ending converted
+*.mp3 binary
+*.flac binary
+*.ogg binary
+*.opus binary
+*.spx binary
+*.m4a binary
+*.wav binary
+*.aiff binary
+*.wv binary
+*.ape binary
+*.mpc binary
+*.wma binary
 # Keep the legacy .NET tree and lockfile out of language stats
 legacy/** linguist-vendored
 Cargo.lock linguist-generated
