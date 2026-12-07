@@ -16,8 +16,11 @@
 //! - [`store`]: reading and writing files ([`store::LoftyStore`]).
 //! - [`changeset`]: proposals, review, crash-safe apply and undo. The only write path
 //!   the apps use.
+//! - [`Picture`] and [`Artwork`]: embedded art, and decoding it safely for thumbnails or
+//!   to shrink or convert it ([`Fit`]).
 //! - [`library`]: scanning a folder into an in-memory index of tracks and albums.
 
+mod artwork;
 pub mod changeset;
 mod date;
 mod encoding;
@@ -28,6 +31,7 @@ mod picture;
 pub mod store;
 mod tags;
 
+pub use artwork::{ArtError, Artwork, DecodeLimits, Fit, Thumbnail};
 pub use date::{InvalidDate, PartialDate};
 pub use field::{Field, FieldKind, UnknownField};
 pub use mbid::{InvalidMbid, Mbid};
