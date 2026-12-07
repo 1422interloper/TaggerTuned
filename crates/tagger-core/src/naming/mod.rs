@@ -3,9 +3,9 @@
 //!
 //! - [`tags_from_names`] reads each file's name and proposes the values it holds, as an
 //!   ordinary [`Changeset`]: previewed, applied and undone like any other edit.
-//! - [`Template::render`] gives the name a file should have; renaming goes through its own
-//!   preview and apply step, kept apart from tag edits, so a library is never retagged and
-//!   moved in one go (retag, rescan, then move).
+//! - [`renames`] proposes moving each file to the name [`Template::render`] gives it, as a
+//!   [`Renames`]: its own preview and apply step, kept apart from tag edits, so a library
+//!   is never retagged and moved in one go (retag, rescan, then move).
 
 mod sanitize;
 mod template;
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 pub use sanitize::NameRules;
 pub use template::{ReadError, RenderError, Template, TemplateError};
 
-use crate::changeset::{Changeset, Source};
+use crate::changeset::{Changeset, Renames, Source};
 use crate::field::Field;
 use crate::store::FileTags;
 use crate::tags::{InvalidValue, TagEdits};
@@ -71,6 +71,37 @@ pub fn tags_from_names<'a>(
         }
     }
     Ok((changes, failures))
+}
+
+/// Propose moving each file to the path `template` gives it: from `root` if the template
+/// has folders, otherwise within the file's own folder. The extension is kept. A file the
+/// template can't name (a placeholder with no value) is listed with the reason instead.
+///
+/// Preview the result with [`Renames::preview`]: it checks every move against the disk,
+/// orders them, and adds the sidecars and folder files that go along.
+pub fn renames<'a>(
+    template: &Template,
+    root: &Path,
+    files: impl IntoIterator<Item = (&'a Path, &'a FileTags)>,
+    rules: NameRules,
+    source: Source,
+) -> (Renames, Vec<(PathBuf, RenderError)>) {
+    let mut renames = Renames::new(root);
+    let mut failures = Vec::new();
+    for (path, tags) in files {
+        match template.render(tags, path.extension(), rules) {
+            Ok(name) => {
+                let base = if template.has_folders() {
+                    root
+                } else {
+                    path.parent().unwrap_or(root)
+                };
+                renames.propose(path, base.join(name), source);
+            }
+            Err(error) => failures.push((path.to_owned(), error)),
+        }
+    }
+    (renames, failures)
 }
 
 fn proposals(

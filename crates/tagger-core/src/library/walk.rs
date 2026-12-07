@@ -123,6 +123,11 @@ fn read_dir_sorted(dir: &Path) -> io::Result<Vec<(PathBuf, fs::Metadata)>> {
     Ok(entries)
 }
 
+/// Whether a file's extension marks it as audio worth reading.
+pub(crate) fn is_audio(path: &Path) -> bool {
+    has_extension(path, AUDIO_EXTENSIONS)
+}
+
 fn has_extension(path: &Path, list: &[&str]) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
