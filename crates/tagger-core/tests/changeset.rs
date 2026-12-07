@@ -526,3 +526,142 @@ fn set_cover_replaces_an_untyped_cover() {
         [(PictureKind::Other, untyped)]
     );
 }
+
+/// Set a file's modification time this far in the past.
+fn age(path: &Path, by: std::time::Duration) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - by)
+        .unwrap();
+}
+
+/// Every saved picture older than prune's settling time.
+fn settle(pictures_dir: &Path) {
+    for name in entries(pictures_dir) {
+        age(&pictures_dir.join(name), std::time::Duration::from_hours(2));
+    }
+}
+
+/// Rewrite a batch's header as if it had been applied `by` ago.
+fn backdate_batch(journal_dir: &Path, id: &BatchId, by: std::time::Duration) {
+    let file = journal_dir.join(format!("{id}.jsonl"));
+    let text = fs::read_to_string(&file).unwrap();
+    let then = std::time::SystemTime::now() - by;
+    let secs = then
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let (head, rest) = text.split_once('\n').unwrap();
+    let mut header: serde_json::Value = serde_json::from_str(head).unwrap();
+    header["created"] = secs.into();
+    fs::write(&file, format!("{header}\n{rest}")).unwrap();
+}
+
+/// Pruning deletes old batches and the saved pictures only they referred to; newer
+/// batches can still be undone, pictures just saved are kept, and damaged batch files go
+/// only once their name says they're old.
+#[test]
+fn pruning_drops_old_batches_and_the_pictures_only_they_need() {
+    use std::time::{Duration, SystemTime};
+
+    let covers: Vec<Picture> = (1..=3)
+        .map(|i| Picture::from_image("", png(100 * i, 100 * i, 500 * i as usize)).unwrap())
+        .collect();
+    let flac = Scratch::copy_of("silence.flac");
+    tag(
+        &flac.file,
+        &TagEdits::new().set_pictures(PictureKind::FrontCover, vec![covers[0].clone()]),
+    );
+    let journal_dir = TempDir::new();
+    let journal = Journal::open(&journal_dir.0).unwrap();
+    let replace_cover = |cover: &Picture| {
+        let mut changes = Changeset::new();
+        changes.set_pictures(
+            &flac.file,
+            PictureKind::FrontCover,
+            vec![cover.clone()],
+            Source::Manual,
+        );
+        let report = apply(
+            &changes.preview(&LoftyStore),
+            &LoftyStore,
+            &journal,
+            &ApplyOptions::default(),
+        );
+        assert_eq!(report.applied(), 1);
+        report.batch.unwrap()
+    };
+    // Batch A saves cover 1; batch B saves cover 2.
+    let a = replace_cover(&covers[1]);
+    let b = replace_cover(&covers[2]);
+    let pictures_dir = journal_dir.0.join("pictures");
+    let mut saved = [covers[0].hash().to_string(), covers[1].hash().to_string()];
+    saved.sort();
+    assert_eq!(entries(&pictures_dir), saved);
+
+    // Make A ten days old, and every saved picture settled.
+    backdate_batch(&journal_dir.0, &a, Duration::from_hours(240));
+    settle(&pictures_dir);
+
+    // A picture saved moments ago, which no record names yet, is kept.
+    let fresh = pictures_dir.join(covers[2].hash().to_string());
+    fs::write(&fresh, covers[2].data()).unwrap();
+
+    let summary = journal.prune(Duration::from_hours(24 * 5)).unwrap();
+    assert_eq!(summary.batches, std::slice::from_ref(&a));
+    assert_eq!(summary.pictures, 1, "cover 1, needed only by A");
+    assert!(summary.unreadable.is_empty());
+    let mut left = [covers[1].hash().to_string(), covers[2].hash().to_string()];
+    left.sort();
+    assert_eq!(entries(&pictures_dir), left);
+    let batches = journal.batches().unwrap();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].id, b);
+
+    // B can still be undone: cover 2 comes back.
+    let plan = journal.undo_plan(&b, &LoftyStore).unwrap();
+    assert!(plan.lost_pictures.is_empty(), "{:?}", plan.lost_pictures);
+    let undo = apply(
+        &plan.changes.preview(&LoftyStore),
+        &LoftyStore,
+        &journal,
+        &ApplyOptions {
+            undoes: Some(b.clone()),
+            ..ApplyOptions::default()
+        },
+    );
+    assert_eq!(undo.applied(), 1);
+    assert_eq!(front_cover(&flac.file), std::slice::from_ref(&covers[1]));
+
+    // A damaged recent batch is reported and kept, and keeps every picture with it.
+    let damaged_recent = journal_dir.0.join(format!(
+        "{:013}-0000.jsonl",
+        SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    ));
+    fs::write(&damaged_recent, "not json\n").unwrap();
+    let orphan = Picture::from_image("", png(50, 50, 100)).unwrap();
+    let orphan_file = pictures_dir.join(orphan.hash().to_string());
+    fs::write(&orphan_file, orphan.data()).unwrap();
+    settle(&pictures_dir);
+    let summary = journal.prune(Duration::from_hours(1)).unwrap();
+    assert_eq!(summary.unreadable.len(), 1, "{summary:?}");
+    assert!(summary.batches.is_empty());
+    assert_eq!(summary.pictures, 0);
+    assert!(damaged_recent.exists() && orphan_file.exists());
+
+    // Once old by its name, it's deleted, and the pictures with it.
+    let damaged_old = journal_dir.0.join("0000000001000-0000.jsonl");
+    fs::rename(&damaged_recent, &damaged_old).unwrap();
+    let summary = journal
+        .prune_before(SystemTime::now() + Duration::from_hours(1))
+        .unwrap();
+    assert!(summary.unreadable.is_empty(), "{summary:?}");
+    assert!(!damaged_old.exists());
+    assert!(journal.batches().unwrap().is_empty());
+    assert!(entries(&pictures_dir).is_empty());
+}

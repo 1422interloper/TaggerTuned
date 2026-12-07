@@ -7,8 +7,12 @@
 //!
 //! Undo restores tag values, not the file's exact bytes: keeping a full copy of every file
 //! would double the size of a lossless library.
+//!
+//! History is kept for [`Journal::DEFAULT_RETENTION`] (90 days): the apps call
+//! [`Journal::prune`] at start, which deletes older batches and the saved pictures only
+//! they referred to.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
@@ -24,7 +28,7 @@ use super::pictures::{self, PictureStore};
 use super::preview::{FieldDiff, PictureDiff};
 use super::{Changeset, Source};
 use crate::encoding::{EncodedPath, parse_field};
-use crate::picture::{Picture, PictureKind, PictureRef};
+use crate::picture::{Picture, PictureHash, PictureKind, PictureRef};
 use crate::store::{FileTags, TagError, TagStore};
 use crate::tags::{CustomKey, TagKey};
 
@@ -85,6 +89,20 @@ pub struct UndoPlan {
     pub unreadable: Vec<(PathBuf, TagError)>,
     /// Set if the batch was already undone.
     pub already_undone_by: Option<BatchId>,
+}
+
+/// What [`Journal::prune`] removed.
+#[derive(Debug, Default)]
+pub struct PruneSummary {
+    /// The batches deleted, oldest first.
+    pub batches: Vec<BatchId>,
+    /// Saved pictures deleted, no longer referred to by any batch.
+    pub pictures: usize,
+    /// Disk space freed, in bytes.
+    pub bytes: u64,
+    /// Recent batch files that couldn't be read. They're kept, and while there are any no
+    /// saved picture is deleted, since they may refer to any of them.
+    pub unreadable: Vec<JournalError>,
 }
 
 /// The journal couldn't be read or written.
@@ -155,6 +173,12 @@ impl BatchId {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// When the batch was created, from the ID's leading milliseconds.
+    fn created(&self) -> Option<SystemTime> {
+        let millis = self.0.split('-').next()?.parse::<u64>().ok()?;
+        UNIX_EPOCH.checked_add(Duration::from_millis(millis))
     }
 
     fn generate() -> Self {
@@ -490,6 +514,15 @@ impl Journal {
     /// # Errors
     /// [`JournalError::Io`] or [`JournalError::Corrupt`] if a batch file can't be read.
     pub fn batches(&self) -> Result<Vec<BatchSummary>, JournalError> {
+        let mut ids = self.batch_ids()?;
+        ids.reverse();
+        ids.iter()
+            .map(|id| self.load(id).map(|batch| batch.summary))
+            .collect()
+    }
+
+    /// The IDs of every batch file, oldest first.
+    fn batch_ids(&self) -> Result<Vec<BatchId>, JournalError> {
         let mut ids = Vec::new();
         for entry in fs::read_dir(&self.dir).map_err(io_err(&self.dir))? {
             let entry = entry.map_err(io_err(&self.dir))?;
@@ -504,10 +537,85 @@ impl Journal {
                 ids.push(id);
             }
         }
-        ids.sort_unstable_by(|a, b| b.cmp(a));
-        ids.iter()
-            .map(|id| self.load(id).map(|batch| batch.summary))
-            .collect()
+        ids.sort_unstable();
+        Ok(ids)
+    }
+
+    /// How long the apps keep undo history: 90 days.
+    pub const DEFAULT_RETENTION: Duration = Duration::from_hours(90 * 24);
+
+    /// Delete batches applied more than `keep` ago, and the saved pictures only they
+    /// referred to. The apps call this at start with [`Journal::DEFAULT_RETENTION`].
+    ///
+    /// # Errors
+    /// As for [`Journal::prune_before`].
+    pub fn prune(&self, keep: Duration) -> Result<PruneSummary, JournalError> {
+        let cutoff = SystemTime::now().checked_sub(keep).unwrap_or(UNIX_EPOCH);
+        self.prune_before(cutoff)
+    }
+
+    /// Delete batches applied before `cutoff`, then every saved picture that no remaining
+    /// batch refers to. Undoing a batch writes a newer one, so a kept batch never depends
+    /// on a deleted one. A damaged batch file is deleted by the time in its name, as it
+    /// couldn't be undone anyway.
+    ///
+    /// Safe to run while another process applies a changeset: a picture saved (or reused)
+    /// within the last hour is kept even if nothing refers to it yet.
+    ///
+    /// # Errors
+    /// [`JournalError::Io`] if the journal can't be listed or a file can't be deleted.
+    pub fn prune_before(&self, cutoff: SystemTime) -> Result<PruneSummary, JournalError> {
+        /// How long a just-saved picture may wait for the record naming it.
+        const SETTLE: Duration = Duration::from_hours(1);
+
+        let mut summary = PruneSummary::default();
+        let mut keep = HashSet::new();
+        for id in self.batch_ids()? {
+            let path = self.batch_path(&id);
+            let read = match read_records(&path, &id) {
+                Ok(records) => match records.first() {
+                    Some(Record::Batch { created, .. }) => {
+                        if UNIX_EPOCH + Duration::from_secs(*created) >= cutoff {
+                            keep.extend(records.iter().flat_map(referred_pictures));
+                            continue;
+                        }
+                        Ok(())
+                    }
+                    _ => Err(JournalError::Corrupt {
+                        path: path.clone(),
+                        line: 1,
+                        message: "missing batch header".into(),
+                    }),
+                },
+                // Deleted since it was listed, by another prune.
+                Err(JournalError::UnknownBatch(_)) => continue,
+                Err(e) => Err(e),
+            };
+            // A damaged batch can't be undone: delete it once its name says it's old.
+            if let Err(e) = read
+                && id.created().is_none_or(|t| t >= cutoff)
+            {
+                summary.unreadable.push(e);
+                continue;
+            }
+            let size = fs::metadata(&path).map_or(0, |m| m.len());
+            match fs::remove_file(&path) {
+                Ok(()) => {
+                    summary.bytes += size;
+                    summary.batches.push(id);
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io_err(&path)(e)),
+            }
+        }
+        if summary.unreadable.is_empty() {
+            let settled = SystemTime::now().checked_sub(SETTLE).unwrap_or(UNIX_EPOCH);
+            let pruned = pictures::prune(&self.dir, &keep, settled)
+                .map_err(io_err(&self.dir.join(pictures::DIR)))?;
+            summary.pictures = pruned.files;
+            summary.bytes += pruned.bytes;
+        }
+        Ok(summary)
     }
 
     /// A changeset that would restore the values a batch replaced. Only fields that still
@@ -724,6 +832,25 @@ fn undo_pictures(
 
 /// A batch file's records. A crash can leave the final line half-written; everything
 /// before it stands.
+/// The hashes of the pictures a record refers to.
+fn referred_pictures(record: &Record) -> Vec<PictureHash> {
+    let snapshots: Vec<&PictureSnapshot> = match record {
+        Record::Before {
+            pictures,
+            picture_changes,
+            ..
+        } => vec![pictures, picture_changes],
+        Record::After { pictures, .. } => vec![pictures],
+        Record::Batch { .. } | Record::Undone { .. } => Vec::new(),
+    };
+    snapshots
+        .into_iter()
+        .flat_map(BTreeMap::values)
+        .flatten()
+        .map(|r| r.hash)
+        .collect()
+}
+
 fn read_records(path: &Path, id: &BatchId) -> Result<Vec<Record>, JournalError> {
     let file = match File::open(path) {
         Ok(file) => file,
