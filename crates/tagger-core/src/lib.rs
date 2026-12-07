@@ -36,8 +36,8 @@ pub use date::{InvalidDate, PartialDate};
 pub use field::{Field, FieldKind, UnknownField};
 pub use mbid::{InvalidMbid, Mbid};
 pub use picture::{
-    InvalidPicture, MAX_PICTURE_SIZE, Picture, PictureHash, PictureInfo, PictureKind, PictureRef,
-    image_dimensions, sniff_mime,
+    IMAGE_HEADER_LEN, InvalidPicture, MAX_PICTURE_SIZE, Picture, PictureHash, PictureInfo,
+    PictureKind, PictureRef, image_dimensions, sniff_mime,
 };
 pub use tags::{CustomKey, InvalidCustomKey, InvalidValue, TagEdits, TagKey, TagSet};
 

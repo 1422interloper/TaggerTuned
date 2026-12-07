@@ -242,8 +242,9 @@ fn pictures_round_trip_in_every_format() {
                 mime: "image/png".into(),
                 description: String::new(),
                 size: front.data().len() as u64,
+                dimensions: Some((600, 600)),
             }],
-            "{fixture}: listed without reading the image"
+            "{fixture}: listed with the image's header only"
         );
 
         let add_back = TagEdits::new().set_pictures(back_kind, vec![back.clone()]);

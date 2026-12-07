@@ -32,12 +32,7 @@ impl Stored {
         self.tags.pictures = self
             .pictures
             .iter()
-            .map(|(kind, p)| PictureInfo {
-                kind: *kind,
-                mime: p.mime().to_owned(),
-                description: p.description().to_owned(),
-                size: p.data().len() as u64,
-            })
+            .map(|(kind, p)| PictureInfo::of(*kind, p))
             .collect();
     }
 }

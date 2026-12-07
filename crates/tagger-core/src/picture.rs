@@ -311,11 +311,18 @@ impl fmt::Debug for Picture {
     }
 }
 
+/// How much of an image [`image_dimensions`] may need: every header field it reads lies
+/// within this many bytes of the start in real files (a JPEG's frame header can follow
+/// tens of KiB of EXIF and colour profile data; the furthest in the test library is at
+/// 48 KiB).
+pub const IMAGE_HEADER_LEN: usize = 64 * 1024;
+
 /// An image's width and height in pixels, read from its header without decoding it:
 /// JPEG, PNG, WebP, GIF and BMP. `None` for other formats or a header that doesn't parse.
+/// The first [`IMAGE_HEADER_LEN`] bytes are enough.
 #[must_use]
 pub fn image_dimensions(data: &[u8]) -> Option<(u32, u32)> {
-    use lofty::picture::PictureInformation;
+    let be32 = |at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?));
     let le16 = |at: usize| {
         Some(u32::from(u16::from_le_bytes(
             data.get(at..at + 2)?.try_into().ok()?,
@@ -327,14 +334,9 @@ pub fn image_dimensions(data: &[u8]) -> Option<(u32, u32)> {
     };
     let le32 = |at: usize| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
     let dims = match sniff_mime(data)? {
-        "image/jpeg" => {
-            let info = PictureInformation::from_jpeg(data).ok()?;
-            (info.width, info.height)
-        }
-        "image/png" => {
-            let info = PictureInformation::from_png(data).ok()?;
-            (info.width, info.height)
-        }
+        "image/jpeg" => jpeg_dimensions(data)?,
+        // The IHDR chunk always comes first.
+        "image/png" if data.get(12..16)? == b"IHDR" => (be32(16)?, be32(20)?),
         "image/gif" => (le16(6)?, le16(8)?),
         // Height is negative for top-down bitmaps.
         "image/bmp" => (le32(18)?, le32(22)?.cast_signed().unsigned_abs()),
@@ -350,6 +352,42 @@ pub fn image_dimensions(data: &[u8]) -> Option<(u32, u32)> {
         _ => return None,
     };
     (dims.0 > 0 && dims.1 > 0).then_some(dims)
+}
+
+/// A JPEG's size from its frame header: the first SOF marker of any coding process
+/// (baseline, extended, progressive, lossless, arithmetic), skipping the segments before
+/// it. A height of 0 (set later by a DNL marker) gives 0, which the caller refuses.
+fn jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    let be16 = |at: usize| {
+        Some(u32::from(u16::from_be_bytes(
+            data.get(at..at + 2)?.try_into().ok()?,
+        )))
+    };
+    let mut at = 2; // after SOI
+    loop {
+        if *data.get(at)? != 0xff {
+            return None;
+        }
+        match *data.get(at + 1)? {
+            // Fill byte before a marker.
+            0xff => at += 1,
+            // Markers with no segment.
+            0x01 | 0xd0..=0xd8 => at += 2,
+            // SOFn; C4 (DHT), C8 (reserved) and CC (DAC) share the range but aren't frames.
+            0xc0..=0xcf if !matches!(data[at + 1], 0xc4 | 0xc8 | 0xcc) => {
+                return Some((be16(at + 7)?, be16(at + 5)?));
+            }
+            // Image data or the end, with no frame header before it.
+            0xd9 | 0xda => return None,
+            _ => {
+                let len = usize::try_from(be16(at + 2)?).ok()?;
+                if len < 2 {
+                    return None;
+                }
+                at += 2 + len;
+            }
+        }
+    }
 }
 
 /// The MIME type of common image formats, from their magic bytes.
@@ -402,6 +440,23 @@ pub struct PictureInfo {
     pub description: String,
     /// The image's size in bytes.
     pub size: u64,
+    /// Width and height in pixels, from the image header (see [`image_dimensions`]);
+    /// `None` if it couldn't be read.
+    pub dimensions: Option<(u32, u32)>,
+}
+
+impl PictureInfo {
+    /// How a picture of this kind is listed.
+    #[must_use]
+    pub fn of(kind: PictureKind, picture: &Picture) -> Self {
+        Self {
+            kind,
+            mime: picture.mime().to_owned(),
+            description: picture.description().to_owned(),
+            size: picture.data().len() as u64,
+            dimensions: picture.dimensions(),
+        }
+    }
 }
 
 /// A picture identified by its hash, as previews show and the journal records it.
@@ -519,6 +574,35 @@ mod tests {
             (p.dimensions(), p.extension()),
             (Some((600, 300)), Some("gif"))
         );
+    }
+
+    #[test]
+    fn jpeg_frame_headers_after_other_segments() {
+        // SOI, an APP1 of 40 KiB (as EXIF and colour profiles can be), fill bytes, then an
+        // extended-sequential frame header (SOF1): 8-bit, 300 high, 640 wide.
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe1];
+        let app = 40 * 1024_u16;
+        jpeg.extend_from_slice(&app.to_be_bytes());
+        jpeg.resize(jpeg.len() + usize::from(app) - 2, 0);
+        jpeg.extend_from_slice(&[0xff, 0xff, 0xff, 0xc1, 0, 11, 8, 0x01, 0x2c, 0x02, 0x80, 1]);
+        assert_eq!(image_dimensions(&jpeg), Some((640, 300)));
+        assert!(jpeg.len() < IMAGE_HEADER_LEN);
+
+        // DHT (C4) shares the SOF range but isn't a frame header.
+        let mut dht = vec![0xff, 0xd8, 0xff, 0xc4, 0, 4, 0, 0];
+        dht.extend_from_slice(&[0xff, 0xc0, 0, 11, 8, 0, 10, 0, 20, 3]);
+        assert_eq!(image_dimensions(&dht), Some((20, 10)));
+
+        // Truncated, image data before any frame header, a bad segment length, or a
+        // height left to a later DNL marker: no answer, and no panic.
+        assert_eq!(image_dimensions(&jpeg[..jpeg.len() - 3]), None);
+        assert_eq!(image_dimensions(&[0xff, 0xd8, 0xff, 0xda, 0, 2]), None);
+        assert_eq!(
+            image_dimensions(&[0xff, 0xd8, 0xff, 0xe0, 0, 1, 0xff]),
+            None
+        );
+        let dnl = [0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 0, 0, 20, 3];
+        assert_eq!(image_dimensions(&dnl), None);
     }
 
     #[test]

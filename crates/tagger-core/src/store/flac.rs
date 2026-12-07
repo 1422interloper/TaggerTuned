@@ -28,7 +28,7 @@ use lofty::picture::PictureInformation;
 
 use super::TagError;
 use crate::field::Field;
-use crate::picture::{Picture, PictureInfo, PictureKind};
+use crate::picture::{IMAGE_HEADER_LEN, Picture, PictureInfo, PictureKind, image_dimensions};
 use crate::tags::TagEdits;
 
 const STREAMINFO: u8 = 0;
@@ -548,6 +548,12 @@ fn parse_picture(content: &[u8]) -> Option<(u32, Picture)> {
     Some((code, Picture::from_file(mime, description, data.into())))
 }
 
+/// How much of a listed picture to read first for its dimensions. This holds the header
+/// of most images; reading further on a cold disk costs seeks (a flat
+/// [`IMAGE_HEADER_LEN`] made a cold library scan 40% slower), so only images whose header
+/// lies further in get more.
+const FIRST_HEADER_READ: usize = 4096;
+
 fn picture_info(file: &mut File, block: &Block) -> Result<Option<PictureInfo>, LayoutError> {
     /// Reads within the block's remaining length; `None` once a field would overrun it.
     struct Bounded<'a> {
@@ -595,14 +601,26 @@ fn picture_info(file: &mut File, block: &Block) -> Result<Option<PictureInfo>, L
     let Some(size) = r.u32()? else {
         return Ok(None);
     };
-    if usize::try_from(size).map_or(true, |n| n > r.remaining) {
+    let Some(size) = usize::try_from(size).ok().filter(|&n| n <= r.remaining) else {
         return Ok(None);
+    };
+    // The block's own width and height fields can't be trusted: in the test library half
+    // are 0 and some are wrong. The image's header follows them directly, so read that.
+    let mut head = r.take(size.min(FIRST_HEADER_READ))?.unwrap_or_default();
+    let mut dimensions = image_dimensions(&head);
+    if dimensions.is_none() && size > FIRST_HEADER_READ {
+        let more = r
+            .take(size.min(IMAGE_HEADER_LEN) - FIRST_HEADER_READ)?
+            .unwrap_or_default();
+        head.extend_from_slice(&more);
+        dimensions = image_dimensions(&head);
     }
     Ok(Some(PictureInfo {
         kind,
         mime,
         description,
-        size: u64::from(size),
+        size: size as u64,
+        dimensions,
     }))
 }
 
@@ -1109,6 +1127,32 @@ mod tests {
         (STREAMINFO, vec![0; 34])
     }
 
+    /// Listing reads the image's own header, not the block's width and height fields
+    /// (which writers often leave 0), and reads past the first 4 KiB when the JPEG frame
+    /// header is further in.
+    #[test]
+    fn listing_reads_dimensions_from_the_image_header() {
+        // SOI, a 40 KiB APP1 segment, then a baseline frame header: 300 high, 640 wide.
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe1];
+        jpeg.extend_from_slice(&(40 * 1024_u16).to_be_bytes());
+        jpeg.resize(jpeg.len() + 40 * 1024 - 2, 0);
+        jpeg.extend_from_slice(&[0xff, 0xc0, 0, 11, 8, 0x01, 0x2c, 0x02, 0x80, 3]);
+        jpeg.resize(jpeg.len() + 1000, 0);
+        let deep = Picture::new("image/jpeg", "", jpeg).unwrap();
+        let mut block = encode_picture(PictureKind::FrontCover, &deep);
+        // Zero the block's width and height, as many writers do.
+        let at = 4 + 4 + "image/jpeg".len() + 4;
+        block[at..at + 8].fill(0);
+        let f = Fixture::new(&flac(
+            b"",
+            &[streaminfo(), (PICTURE, block), (PADDING, vec![0; 100])],
+            AUDIO,
+        ));
+        let infos = picture_infos(&f.path);
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].dimensions, Some((640, 300)));
+    }
+
     /// Removing the cover from thousands of files should cost next to nothing: its block
     /// becomes padding, merged with the padding beside it, and nothing moves.
     #[test]
@@ -1132,6 +1176,7 @@ mod tests {
                 mime: "image/jpeg".into(),
                 description: String::new(),
                 size: 5000,
+                dimensions: None,
             }]
         );
         let written = write(&f.path, &set_pictures(PictureKind::FrontCover, vec![])).unwrap();

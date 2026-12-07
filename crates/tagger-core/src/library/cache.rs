@@ -24,7 +24,8 @@ use crate::store::{AudioFormat, Container, FileTags};
 
 /// Bumped whenever the shape of a line changes.
 /// 2: tracks list their pictures.
-const FORMAT: u32 = 2;
+/// 3: pictures list their dimensions.
+const FORMAT: u32 = 3;
 const KIND: &str = "taggertuned-library";
 
 /// Why a cache couldn't be used. In every case, scan instead.
@@ -336,6 +337,7 @@ mod tests {
                     mime: "image/jpeg".into(),
                     description: String::new(),
                     size: 140_000,
+                    dimensions: Some((1200, 1200)),
                 }],
                 partial: true,
             },

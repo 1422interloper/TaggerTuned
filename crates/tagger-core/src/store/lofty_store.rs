@@ -325,12 +325,7 @@ fn read_with(
     if file.pictures.is_empty() {
         file.pictures = found
             .iter()
-            .map(|(kind, p)| PictureInfo {
-                kind: *kind,
-                mime: p.mime().to_owned(),
-                description: p.description().to_owned(),
-                size: p.data().len() as u64,
-            })
+            .map(|(kind, p)| PictureInfo::of(*kind, p))
             .collect();
     }
     Ok((file, found))
