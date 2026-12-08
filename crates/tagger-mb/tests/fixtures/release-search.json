@@ -1,0 +1,229 @@
+{
+ "created": "2026-12-08T00:30:32.224Z",
+ "count": 229,
+ "offset": 0,
+ "releases": [
+  {
+   "id": "83ff6988-2f79-40b9-82d5-437f2a5da5f3",
+   "score": 100,
+   "status-id": "4e304316-386d-3409-af2e-78857eec5cfe",
+   "packaging-id": "8f931351-d2e2-310f-afc6-37b89ddba246",
+   "artist-credit-id": "6a949a1f-f77a-3499-b089-d76f01bcef4c",
+   "count": 1,
+   "title": "Back in Black",
+   "status": "Official",
+   "packaging": "Digipak",
+   "text-representation": {
+    "language": "eng",
+    "script": "Latn"
+   },
+   "artist-credit": [
+    {
+     "name": "AC/DC",
+     "artist": {
+      "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+      "name": "AC/DC",
+      "sort-name": "AC/DC",
+      "disambiguation": "Australian hard rock band"
+     }
+    }
+   ],
+   "release-group": {
+    "id": "d3bc1a64-7561-3787-b680-0003aa50f8f1",
+    "type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+    "primary-type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+    "title": "Back in Black",
+    "primary-type": "Album"
+   },
+   "date": "2003-02-18",
+   "country": "US",
+   "release-events": [
+    {
+     "date": "2003-02-18",
+     "area": {
+      "id": "489ce91b-6658-3307-9877-795b68554c98",
+      "name": "United States",
+      "sort-name": "United States",
+      "iso-3166-1-codes": [
+       "US"
+      ]
+     }
+    }
+   ],
+   "barcode": "696998020726",
+   "asin": "B000089RV6",
+   "label-info": [
+    {
+     "catalog-number": "EK 80207",
+     "label": {
+      "id": "ff70518a-f935-4b34-9f04-c099c644554b",
+      "name": "Albert Productions"
+     }
+    },
+    {
+     "catalog-number": "EK 80207",
+     "label": {
+      "id": "8f638ddb-131a-4cc3-b3d4-7ebdac201b55",
+      "name": "Epic"
+     }
+    }
+   ],
+   "track-count": 10,
+   "media": [
+    {
+     "id": "8c86cef6-2bf2-380c-bf30-fe88794bbb75",
+     "format": "CD",
+     "disc-count": 24,
+     "track-count": 10
+    }
+   ],
+   "tags": [
+    {
+     "count": 1,
+     "name": "rock"
+    },
+    {
+     "count": 1,
+     "name": "hard rock"
+    }
+   ]
+  },
+  {
+   "id": "f7c680af-5b09-3fea-be84-5e00a7da56a0",
+   "score": 100,
+   "status-id": "4e304316-386d-3409-af2e-78857eec5cfe",
+   "artist-credit-id": "6a949a1f-f77a-3499-b089-d76f01bcef4c",
+   "count": 1,
+   "title": "Back in Black",
+   "status": "Official",
+   "text-representation": {
+    "language": "eng",
+    "script": "Latn"
+   },
+   "artist-credit": [
+    {
+     "name": "AC/DC",
+     "artist": {
+      "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+      "name": "AC/DC",
+      "sort-name": "AC/DC",
+      "disambiguation": "Australian hard rock band"
+     }
+    }
+   ],
+   "release-group": {
+    "id": "d3bc1a64-7561-3787-b680-0003aa50f8f1",
+    "type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+    "primary-type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+    "title": "Back in Black",
+    "primary-type": "Album"
+   },
+   "date": "1980-07-25",
+   "country": "US",
+   "release-events": [
+    {
+     "date": "1980-07-25",
+     "area": {
+      "id": "489ce91b-6658-3307-9877-795b68554c98",
+      "name": "United States",
+      "sort-name": "United States",
+      "iso-3166-1-codes": [
+       "US"
+      ]
+     }
+    }
+   ],
+   "label-info": [
+    {
+     "catalog-number": "SD 16018",
+     "label": {
+      "id": "50c384a2-0b44-401b-b893-8181173339c7",
+      "name": "Atlantic"
+     }
+    }
+   ],
+   "track-count": 10,
+   "media": [
+    {
+     "id": "8c49d636-1ae6-39d3-9ee8-04a3363c82c0",
+     "format": "12\" Vinyl",
+     "disc-count": 0,
+     "track-count": 10
+    }
+   ],
+   "tags": [
+    {
+     "count": 1,
+     "name": "hard rock"
+    }
+   ]
+  },
+  {
+   "id": "2d7b9c23-9456-4cbd-8d13-905ec757d5e1",
+   "score": 100,
+   "status-id": "4e304316-386d-3409-af2e-78857eec5cfe",
+   "packaging-id": "ec27701a-4a22-37f4-bfac-6616e0f9750a",
+   "artist-credit-id": "6a949a1f-f77a-3499-b089-d76f01bcef4c",
+   "count": 1,
+   "title": "Back in Black",
+   "status": "Official",
+   "packaging": "Jewel Case",
+   "text-representation": {
+    "language": "eng",
+    "script": "Latn"
+   },
+   "artist-credit": [
+    {
+     "name": "AC/DC",
+     "artist": {
+      "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+      "name": "AC/DC",
+      "sort-name": "AC/DC",
+      "disambiguation": "Australian hard rock band"
+     }
+    }
+   ],
+   "release-group": {
+    "id": "d3bc1a64-7561-3787-b680-0003aa50f8f1",
+    "type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+    "primary-type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+    "title": "Back in Black",
+    "primary-type": "Album"
+   },
+   "date": "1987",
+   "country": "AU",
+   "release-events": [
+    {
+     "date": "1987",
+     "area": {
+      "id": "106e0bec-b638-3b37-b731-f53d507dc00e",
+      "name": "Australia",
+      "sort-name": "Australia",
+      "iso-3166-1-codes": [
+       "AU"
+      ]
+     }
+    }
+   ],
+   "barcode": "",
+   "label-info": [
+    {
+     "catalog-number": "CD 431046",
+     "label": {
+      "id": "ff70518a-f935-4b34-9f04-c099c644554b",
+      "name": "Albert Productions"
+     }
+    }
+   ],
+   "track-count": 10,
+   "media": [
+    {
+     "id": "5fa34e94-3e61-3590-b431-edec0c1d103f",
+     "format": "CD",
+     "disc-count": 1,
+     "track-count": 10
+    }
+   ]
+  }
+ ]
+}
