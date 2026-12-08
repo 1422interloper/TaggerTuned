@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use super::folder;
 use super::pictures::{self, PictureStore};
 use super::preview::{FieldDiff, PictureDiff};
+use super::rename::{Renames, same_file};
 use super::{Changeset, Source};
 use crate::encoding::{EncodedPath, parse_field};
 use crate::picture::{Picture, PictureHash, PictureKind, PictureRef};
@@ -91,6 +92,17 @@ pub struct UndoPlan {
     /// Folder images whose old content can't be restored, its saved copy being missing or
     /// damaged.
     pub lost_folder_images: Vec<PathBuf>,
+    /// Moves putting files back where the batch found them. Preview them and apply them with
+    /// [`super::apply_renames`] (with [`super::ApplyOptions::undoes`] set), as the tag
+    /// changes are applied with [`super::apply`].
+    pub renames: Renames,
+    /// Moved files that have since moved again or been replaced, as `(old path, new path)`:
+    /// left alone.
+    pub move_conflicts: Vec<(PathBuf, PathBuf)>,
+    /// Moves interrupted between linking the new name and removing the old, leaving the
+    /// file under both names: the old one, which undo leaves alone. Remove the new name by
+    /// hand if it's not wanted.
+    pub interrupted_moves: Vec<(PathBuf, PathBuf)>,
     /// Files that couldn't be read.
     pub unreadable: Vec<(PathBuf, TagError)>,
     /// Set if the batch was already undone.
@@ -180,6 +192,8 @@ enum Record {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<PictureRef>,
     },
+    /// A file about to be moved. Written before the move.
+    Moved { from: EncodedPath, to: EncodedPath },
     /// Appended when a later batch undoes this one.
     Undone { by: String },
 }
@@ -351,6 +365,15 @@ impl BatchWriter {
         })
     }
 
+    /// Record a file about to be moved. The move is a link then an unlink, so there's no
+    /// separate record of the result: undo looks at which names exist.
+    pub(super) fn moved(&mut self, from: &Path, to: &Path) -> Result<(), JournalError> {
+        self.append(&Record::Moved {
+            from: EncodedPath::new(from),
+            to: EncodedPath::new(to),
+        })
+    }
+
     /// Record a file's tags as read back after the write, and its pictures of the kinds
     /// that were changed.
     pub(super) fn after(
@@ -431,6 +454,8 @@ struct Batch {
     files: Vec<FileRecord>,
     /// Folder images: the file, its content before, and after.
     folders: Vec<(PathBuf, Option<PictureRef>, Option<PictureRef>)>,
+    /// Moves, in the order made: `(from, to)`.
+    moves: Vec<(PathBuf, PathBuf)>,
 }
 
 /// One file's record in a batch: its state before, and after (as read back, or as
@@ -695,6 +720,9 @@ impl Journal {
             lost_pictures: Vec::new(),
             folder_conflicts: Vec::new(),
             lost_folder_images: Vec::new(),
+            renames: Renames::exact(common_ancestor(&batch.moves)),
+            move_conflicts: Vec::new(),
+            interrupted_moves: Vec::new(),
             unreadable: Vec::new(),
             already_undone_by: batch.summary.undone_by,
         };
@@ -753,6 +781,9 @@ impl Journal {
         for (file, before, after) in batch.folders {
             undo_folder(&mut plan, file, &saved, before.as_ref(), after.as_ref());
         }
+        for (from, to) in batch.moves {
+            undo_move(&mut plan, from, to);
+        }
         Ok(plan)
     }
 
@@ -797,6 +828,7 @@ impl Journal {
         };
 
         let mut folders = Vec::new();
+        let mut moves = Vec::new();
         // Per path: tags before, and tags after (recorded, or reconstructed from the
         // intended changes when the write's outcome wasn't recorded).
         let mut files: Vec<Pending> = Vec::new();
@@ -837,6 +869,12 @@ impl Journal {
                     summary.files += 1;
                     folders.push((file, before, after));
                 }
+                Record::Moved { from, to } => {
+                    let from = from.decode().map_err(|m| corrupt(line, m))?;
+                    let to = to.decode().map_err(|m| corrupt(line, m))?;
+                    summary.files += 1;
+                    moves.push((from, to));
+                }
                 Record::Undone { by } => summary.undone_by = Some(parse_id(line, by)?),
                 Record::Batch { .. } => return Err(corrupt(line, "second batch header".into())),
             }
@@ -847,8 +885,40 @@ impl Journal {
             summary,
             files,
             folders,
+            moves,
         })
     }
+}
+
+/// Add to `plan` what putting a moved file back takes: moving it back, if it's still
+/// where the batch put it and its old name is free.
+fn undo_move(plan: &mut UndoPlan, from: PathBuf, to: PathBuf) {
+    match (fs::symlink_metadata(&from), fs::symlink_metadata(&to)) {
+        (Err(_), Ok(now)) if now.is_file() => {
+            plan.renames.propose(to, from, Source::Undo);
+        }
+        // Never moved (the move failed or was skipped): nothing to do.
+        (Ok(_), Err(_)) => {}
+        (Ok(old), Ok(new)) if same_file(&old, &new) => plan.interrupted_moves.push((from, to)),
+        _ => plan.move_conflicts.push((from, to)),
+    }
+}
+
+/// The deepest folder holding every path in `moves`: the bound undo's moves must stay in.
+fn common_ancestor(moves: &[(PathBuf, PathBuf)]) -> PathBuf {
+    let mut paths = moves.iter().flat_map(|(a, b)| [a, b]);
+    let Some(first) = paths.next() else {
+        return PathBuf::new();
+    };
+    let mut common = first.parent().unwrap_or(Path::new("")).to_owned();
+    for path in paths {
+        while !path.starts_with(&common) {
+            if !common.pop() {
+                break;
+            }
+        }
+    }
+    common
 }
 
 /// Add to `plan` what restoring a folder image takes: its old content (or removing it, if
@@ -939,7 +1009,7 @@ fn referred_pictures(record: &Record) -> Vec<PictureHash> {
         Record::Folder { before, after, .. } => {
             return before.iter().chain(after).map(|r| r.hash).collect();
         }
-        Record::Batch { .. } | Record::Undone { .. } => Vec::new(),
+        Record::Batch { .. } | Record::Moved { .. } | Record::Undone { .. } => Vec::new(),
     };
     snapshots
         .into_iter()

@@ -19,6 +19,7 @@
 //! - [`Picture`] and [`Artwork`]: embedded art, and decoding it safely for thumbnails or
 //!   to shrink or convert it ([`Fit`]).
 //! - [`library`]: scanning a folder into an in-memory index of tracks and albums.
+//! - [`naming`]: file names from tags and tags from file names, by template.
 
 mod artwork;
 pub mod changeset;
@@ -27,6 +28,7 @@ mod encoding;
 mod field;
 pub mod library;
 mod mbid;
+pub mod naming;
 mod picture;
 pub mod store;
 mod tags;

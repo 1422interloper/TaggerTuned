@@ -19,6 +19,10 @@
 //! A changeset can also set an album folder's image ([`Changeset::set_folder_cover`]),
 //! with the same preview, conflict check, journal and undo.
 //!
+//! Moving and renaming files is kept apart, in [`Renames`]: previewed with
+//! [`Renames::preview`], applied with [`apply_renames`], and undone through the same
+//! journal ([`UndoPlan::renames`]).
+//!
 //! [`TagStore::write_atomic`]: crate::store::TagStore::write_atomic
 
 mod apply;
@@ -26,6 +30,7 @@ mod folder;
 mod journal;
 mod pictures;
 mod preview;
+mod rename;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -36,6 +41,10 @@ pub use journal::{
     BatchId, BatchSummary, InvalidBatchId, Journal, JournalError, PruneSummary, UndoPlan,
 };
 pub use preview::{FieldDiff, FileDiff, FilePreview, PictureDiff, Preview};
+pub use rename::{
+    Move, MoveKind, MoveOutcome, Refusal, RenamePreview, RenameProgress, RenameReport, Renames,
+    StayReason, apply_renames, apply_renames_with_progress,
+};
 
 use crate::picture::{Picture, PictureKind};
 use crate::store::TagStore;
