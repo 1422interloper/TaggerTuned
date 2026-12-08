@@ -1,0 +1,600 @@
+{
+ "release-events": [
+  {
+   "area": {
+    "name": "United States",
+    "type": null,
+    "sort-name": "United States",
+    "disambiguation": "",
+    "iso-3166-1-codes": [
+     "US"
+    ],
+    "id": "489ce91b-6658-3307-9877-795b68554c98",
+    "type-id": null
+   },
+   "date": "2003-02-18"
+  }
+ ],
+ "cover-art-archive": {
+  "artwork": true,
+  "count": 22,
+  "front": true,
+  "darkened": false,
+  "back": true
+ },
+ "text-representation": {
+  "script": "Latn",
+  "language": "eng"
+ },
+ "title": "Back in Black",
+ "release-group": {
+  "primary-type": "Album",
+  "first-release-date": "1980-07-25",
+  "artist-credit": [
+   {
+    "artist": {
+     "disambiguation": "Australian hard rock band",
+     "country": "AU",
+     "sort-name": "AC/DC",
+     "type": "Group",
+     "name": "AC/DC",
+     "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+     "id": "66c662b6-6e2f-4930-8610-912e24c63ed1"
+    },
+    "joinphrase": "",
+    "name": "AC/DC"
+   }
+  ],
+  "id": "d3bc1a64-7561-3787-b680-0003aa50f8f1",
+  "disambiguation": "",
+  "secondary-type-ids": [],
+  "title": "Back in Black",
+  "primary-type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+  "secondary-types": []
+ },
+ "packaging-id": "8f931351-d2e2-310f-afc6-37b89ddba246",
+ "media": [
+  {
+   "format-id": "9712d52a-4509-3d4b-a1a2-67c88c643e31",
+   "id": "8c86cef6-2bf2-380c-bf30-fe88794bbb75",
+   "track-count": 10,
+   "title": "",
+   "format": "CD",
+   "position": 1,
+   "track-offset": 0,
+   "tracks": [
+    {
+     "number": "1",
+     "recording": {
+      "length": 312400,
+      "isrcs": [
+       "AUAP08000041"
+      ],
+      "video": false,
+      "first-release-date": "1980-07-25",
+      "title": "Hells Bells",
+      "disambiguation": "",
+      "id": "c7c25302-69ab-4a9d-b967-23cbc6793854",
+      "artist-credit": [
+       {
+        "name": "AC/DC",
+        "joinphrase": "",
+        "artist": {
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+         "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+         "disambiguation": "Australian hard rock band",
+         "country": "AU",
+         "sort-name": "AC/DC",
+         "type": "Group",
+         "name": "AC/DC"
+        }
+       }
+      ]
+     },
+     "id": "1342ecee-79f1-3477-adcd-9ab5ff7a6a4c",
+     "artist-credit": [
+      {
+       "artist": {
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+        "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+        "disambiguation": "Australian hard rock band",
+        "country": "AU",
+        "sort-name": "AC/DC",
+        "type": "Group",
+        "name": "AC/DC"
+       },
+       "name": "AC/DC",
+       "joinphrase": ""
+      }
+     ],
+     "position": 1,
+     "title": "Hells Bells",
+     "length": 311866
+    },
+    {
+     "length": 317026,
+     "artist-credit": [
+      {
+       "artist": {
+        "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+        "name": "AC/DC",
+        "type": "Group",
+        "sort-name": "AC/DC",
+        "country": "AU",
+        "disambiguation": "Australian hard rock band"
+       },
+       "name": "AC/DC",
+       "joinphrase": ""
+      }
+     ],
+     "id": "311b9d83-e8f2-32a2-b6a7-e43b48d7be7e",
+     "number": "2",
+     "recording": {
+      "artist-credit": [
+       {
+        "joinphrase": "",
+        "name": "AC/DC",
+        "artist": {
+         "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+         "name": "AC/DC",
+         "type": "Group",
+         "sort-name": "AC/DC",
+         "disambiguation": "Australian hard rock band",
+         "country": "AU"
+        }
+       }
+      ],
+      "id": "5c953788-6ae9-4905-88b6-e25a06647af8",
+      "disambiguation": "",
+      "title": "Shoot to Thrill",
+      "first-release-date": "1980-07-25",
+      "video": false,
+      "isrcs": [
+       "AUAP08000042"
+      ],
+      "length": 317906
+     },
+     "title": "Shoot to Thrill",
+     "position": 2
+    },
+    {
+     "title": "What Do You Do for Money Honey",
+     "position": 3,
+     "id": "ef66ef1e-2f3b-3abc-9ed5-ee039d56f727",
+     "artist-credit": [
+      {
+       "joinphrase": "",
+       "name": "AC/DC",
+       "artist": {
+        "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+        "name": "AC/DC",
+        "type": "Group",
+        "sort-name": "AC/DC",
+        "disambiguation": "Australian hard rock band",
+        "country": "AU"
+       }
+      }
+     ],
+     "number": "3",
+     "recording": {
+      "first-release-date": "1980-07-25",
+      "video": false,
+      "length": 215533,
+      "isrcs": [
+       "AUAP08000043"
+      ],
+      "artist-credit": [
+       {
+        "joinphrase": "",
+        "name": "AC/DC",
+        "artist": {
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+         "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+         "country": "AU",
+         "disambiguation": "Australian hard rock band",
+         "sort-name": "AC/DC",
+         "type": "Group",
+         "name": "AC/DC"
+        }
+       }
+      ],
+      "id": "d66a0461-ed4f-4cd8-8095-0aeae25bcea1",
+      "disambiguation": "",
+      "title": "What Do You Do for Money Honey"
+     },
+     "length": 214933
+    },
+    {
+     "length": 211706,
+     "recording": {
+      "video": false,
+      "isrcs": [
+       "AUAP08000044"
+      ],
+      "length": 211760,
+      "first-release-date": "1980-07-25",
+      "disambiguation": "",
+      "title": "Givin the Dog a Bone",
+      "artist-credit": [
+       {
+        "name": "AC/DC",
+        "joinphrase": "",
+        "artist": {
+         "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+         "type": "Group",
+         "name": "AC/DC",
+         "disambiguation": "Australian hard rock band",
+         "country": "AU",
+         "sort-name": "AC/DC"
+        }
+       }
+      ],
+      "id": "cf61eb88-be62-494c-badc-0a27d8d10736"
+     },
+     "number": "4",
+     "artist-credit": [
+      {
+       "artist": {
+        "type": "Group",
+        "name": "AC/DC",
+        "country": "AU",
+        "disambiguation": "Australian hard rock band",
+        "sort-name": "AC/DC",
+        "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "name": "AC/DC",
+       "joinphrase": ""
+      }
+     ],
+     "id": "dce997aa-e15a-3664-8798-f32095b6cc08",
+     "position": 4,
+     "title": "Given the Dog a Bone"
+    },
+    {
+     "title": "Let Me Put My Love Into You",
+     "position": 5,
+     "artist-credit": [
+      {
+       "joinphrase": "",
+       "name": "AC/DC",
+       "artist": {
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+        "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+        "sort-name": "AC/DC",
+        "country": "AU",
+        "disambiguation": "Australian hard rock band",
+        "name": "AC/DC",
+        "type": "Group"
+       }
+      }
+     ],
+     "id": "8b1a040b-c0a2-333d-b715-d2a7321456b0",
+     "recording": {
+      "first-release-date": "1980-07-25",
+      "length": 255000,
+      "isrcs": [
+       "AUAP08000045"
+      ],
+      "video": false,
+      "artist-credit": [
+       {
+        "name": "AC/DC",
+        "joinphrase": "",
+        "artist": {
+         "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+         "type": "Group",
+         "name": "AC/DC",
+         "disambiguation": "Australian hard rock band",
+         "country": "AU",
+         "sort-name": "AC/DC"
+        }
+       }
+      ],
+      "id": "69de4ab7-bfce-424e-b109-d96b34801516",
+      "title": "Let Me Put My Love Into You",
+      "disambiguation": ""
+     },
+     "number": "5",
+     "length": 254626
+    },
+    {
+     "length": 254866,
+     "id": "85e2dbe5-471b-3712-818b-f89768f82fd3",
+     "artist-credit": [
+      {
+       "name": "AC/DC",
+       "joinphrase": "",
+       "artist": {
+        "sort-name": "AC/DC",
+        "country": "AU",
+        "disambiguation": "Australian hard rock band",
+        "name": "AC/DC",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+        "id": "66c662b6-6e2f-4930-8610-912e24c63ed1"
+       }
+      }
+     ],
+     "recording": {
+      "disambiguation": "",
+      "title": "Back in Black",
+      "artist-credit": [
+       {
+        "artist": {
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+         "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+         "sort-name": "AC/DC",
+         "country": "AU",
+         "disambiguation": "Australian hard rock band",
+         "name": "AC/DC",
+         "type": "Group"
+        },
+        "name": "AC/DC",
+        "joinphrase": ""
+       }
+      ],
+      "id": "ef71afb6-5e51-41df-999b-9e7c7306063a",
+      "video": false,
+      "isrcs": [
+       "AUAP08000046"
+      ],
+      "length": 255773,
+      "first-release-date": "1980-07-25"
+     },
+     "number": "6",
+     "title": "Back in Black",
+     "position": 6
+    },
+    {
+     "length": 209600,
+     "number": "7",
+     "recording": {
+      "disambiguation": "",
+      "title": "You Shook Me All Night Long",
+      "artist-credit": [
+       {
+        "joinphrase": "",
+        "name": "AC/DC",
+        "artist": {
+         "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+         "name": "AC/DC",
+         "type": "Group",
+         "sort-name": "AC/DC",
+         "country": "AU",
+         "disambiguation": "Australian hard rock band"
+        }
+       }
+      ],
+      "id": "877c7bff-2485-4a6d-b831-e251e6eeefa0",
+      "video": false,
+      "isrcs": [
+       "AUAP08000047"
+      ],
+      "length": 210226,
+      "first-release-date": "1980-07-25"
+     },
+     "artist-credit": [
+      {
+       "artist": {
+        "disambiguation": "Australian hard rock band",
+        "country": "AU",
+        "sort-name": "AC/DC",
+        "type": "Group",
+        "name": "AC/DC",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+        "id": "66c662b6-6e2f-4930-8610-912e24c63ed1"
+       },
+       "joinphrase": "",
+       "name": "AC/DC"
+      }
+     ],
+     "id": "29f18f53-706f-3f6d-b928-b38131208464",
+     "position": 7,
+     "title": "You Shook Me All Night Long"
+    },
+    {
+     "title": "Have a Drink on Me",
+     "position": 8,
+     "id": "0b269efd-8447-3343-a255-ac186fcc66c4",
+     "artist-credit": [
+      {
+       "name": "AC/DC",
+       "joinphrase": "",
+       "artist": {
+        "name": "AC/DC",
+        "type": "Group",
+        "sort-name": "AC/DC",
+        "disambiguation": "Australian hard rock band",
+        "country": "AU",
+        "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       }
+      }
+     ],
+     "recording": {
+      "disambiguation": "",
+      "title": "Have a Drink on Me",
+      "artist-credit": [
+       {
+        "joinphrase": "",
+        "name": "AC/DC",
+        "artist": {
+         "name": "AC/DC",
+         "type": "Group",
+         "sort-name": "AC/DC",
+         "country": "AU",
+         "disambiguation": "Australian hard rock band",
+         "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        }
+       }
+      ],
+      "id": "d528d647-cabf-4001-a8f1-78be5637d66b",
+      "video": false,
+      "isrcs": [
+       "AUAP08000048"
+      ],
+      "length": 239000,
+      "first-release-date": "1980-07-25"
+     },
+     "number": "8",
+     "length": 238400
+    },
+    {
+     "title": "Shake a Leg",
+     "position": 9,
+     "artist-credit": [
+      {
+       "artist": {
+        "name": "AC/DC",
+        "type": "Group",
+        "sort-name": "AC/DC",
+        "disambiguation": "Australian hard rock band",
+        "country": "AU",
+        "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "name": "AC/DC",
+       "joinphrase": ""
+      }
+     ],
+     "id": "0b7e9f4e-6c05-3678-a978-7845cc4fbfd5",
+     "recording": {
+      "video": false,
+      "isrcs": [
+       "AUAP08000049"
+      ],
+      "length": 245666,
+      "first-release-date": "1980-07-25",
+      "disambiguation": "",
+      "title": "Shake a Leg",
+      "id": "df8c94da-f884-4f22-af08-df9d40275d39",
+      "artist-credit": [
+       {
+        "joinphrase": "",
+        "name": "AC/DC",
+        "artist": {
+         "type": "Group",
+         "name": "AC/DC",
+         "country": "AU",
+         "disambiguation": "Australian hard rock band",
+         "sort-name": "AC/DC",
+         "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        }
+       }
+      ]
+     },
+     "number": "9",
+     "length": 245133
+    },
+    {
+     "length": 252840,
+     "position": 10,
+     "title": "Rock and Roll Ain\u2019t Noise Pollution",
+     "number": "10",
+     "recording": {
+      "disambiguation": "",
+      "title": "Rock and Roll Ain\u2019t Noise Pollution",
+      "id": "226bdd2d-aeda-4ea3-adbb-7da95c3d4b06",
+      "artist-credit": [
+       {
+        "artist": {
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+         "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+         "sort-name": "AC/DC",
+         "disambiguation": "Australian hard rock band",
+         "country": "AU",
+         "name": "AC/DC",
+         "type": "Group"
+        },
+        "joinphrase": "",
+        "name": "AC/DC"
+       }
+      ],
+      "video": false,
+      "length": 254800,
+      "isrcs": [
+       "AUAP08000050"
+      ],
+      "first-release-date": "1980-07-25"
+     },
+     "id": "8329b922-16ba-3378-afee-91ea9a06ba02",
+     "artist-credit": [
+      {
+       "artist": {
+        "name": "AC/DC",
+        "type": "Group",
+        "sort-name": "AC/DC",
+        "disambiguation": "Australian hard rock band",
+        "country": "AU",
+        "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "AC/DC"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "disambiguation": "",
+ "artist-credit": [
+  {
+   "name": "AC/DC",
+   "joinphrase": "",
+   "artist": {
+    "name": "AC/DC",
+    "type": "Group",
+    "sort-name": "AC/DC",
+    "country": "AU",
+    "disambiguation": "Australian hard rock band",
+    "id": "66c662b6-6e2f-4930-8610-912e24c63ed1",
+    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+   }
+  }
+ ],
+ "date": "2003-02-18",
+ "country": "US",
+ "label-info": [
+  {
+   "catalog-number": "EK 80207",
+   "label": {
+    "label-code": null,
+    "id": "ff70518a-f935-4b34-9f04-c099c644554b",
+    "type-id": "7aaa37fe-2def-3476-b359-80245850062d",
+    "name": "Albert Productions",
+    "type": "Original Production",
+    "sort-name": "Albert Productions",
+    "disambiguation": ""
+   }
+  },
+  {
+   "label": {
+    "sort-name": "Epic",
+    "disambiguation": "US label founded by CBS in 1953, now owned by Sony",
+    "name": "Epic",
+    "type": "Imprint",
+    "type-id": "b6285b2a-3514-3d43-80df-fcf528824ded",
+    "id": "8f638ddb-131a-4cc3-b3d4-7ebdac201b55",
+    "label-code": 199
+   },
+   "catalog-number": "EK 80207"
+  }
+ ],
+ "quality": "normal",
+ "packaging": "Digipak",
+ "status-id": "4e304316-386d-3409-af2e-78857eec5cfe",
+ "barcode": "696998020726",
+ "asin": "B000089RV6",
+ "id": "83ff6988-2f79-40b9-82d5-437f2a5da5f3",
+ "status": "Official"
+}

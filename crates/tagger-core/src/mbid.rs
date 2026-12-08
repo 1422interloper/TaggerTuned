@@ -55,6 +55,21 @@ impl fmt::Display for Mbid {
     }
 }
 
+/// Serialized as its canonical text.
+impl serde::Serialize for Mbid {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+/// Deserialized from text, validated and normalised as [`Mbid::from_str`] does.
+impl<'de> serde::Deserialize<'de> for Mbid {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,5 +91,16 @@ mod tests {
         ] {
             assert_eq!(s.parse::<Mbid>(), Err(InvalidMbid), "{s:?}");
         }
+    }
+
+    #[test]
+    fn serde_round_trip_validates() {
+        let id: Mbid = serde_json::from_str("\"5B11F4CE-A62D-471E-81FC-A69A8278C7DA\"").unwrap();
+        assert_eq!(id.as_str(), "5b11f4ce-a62d-471e-81fc-a69a8278c7da");
+        assert_eq!(
+            serde_json::to_string(&id).unwrap(),
+            "\"5b11f4ce-a62d-471e-81fc-a69a8278c7da\""
+        );
+        assert!(serde_json::from_str::<Mbid>("\"not-an-id\"").is_err());
     }
 }
