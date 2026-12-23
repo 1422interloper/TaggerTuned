@@ -12,10 +12,16 @@ publish.workspace = true
 name = "taggertuned"
 path = "src/main.rs"
 
-# gtk4 and libadwaita get added in P4 (app shell). From then on, this crate builds only
-# where GTK development files exist: in the Flatpak SDK or a GTK distrobox.
+# This crate builds only where GTK development files exist: in the Flatpak SDK or a GTK
+# distrobox (GTK 4.16+, libadwaita 1.6+, i.e. GNOME 47 or later).
 [dependencies]
+adw = { package = "libadwaita", version = "0.9.2", features = ["v1_6"] }
+gtk = { package = "gtk4", version = "0.11.5", features = ["v4_16"] }
 tagger-core.workspace = true
+tagger-mb.workspace = true
+# The MusicBrainz client is async: one small runtime on a worker thread runs it, and the
+# GTK main loop awaits its join handles.
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread"] }
 
 [lints]
 workspace = true
