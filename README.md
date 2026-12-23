@@ -17,10 +17,12 @@ The rewrite aims for:
 - **First-party Navidrome support:** tags written so that albums group correctly,
   artists link properly and dates sort correctly in Navidrome.
 
-> **Status: early development.** The core library can read and write tags in every
-> supported format. Library scanning, the Navidrome checks and the user interfaces are still to come, so the app isn't usable for tagging
-> yet. The original .NET application lives in [`legacy/`](legacy/) for
-> reference while porting.
+> **Status: early development.** A first desktop prototype works: open a folder, edit
+> tags across many files, rename files from tags (and tags from file names), match albums
+> on MusicBrainz, review every change before it's written, and undo from history. Expect
+> rough edges, and try it on a copy of your music first. The Navidrome checks, the
+> command-line tool and the Flatpak are still to come. The original .NET application lives
+> in [`legacy/`](legacy/) for reference while porting.
 
 ## Planned features
 
@@ -72,8 +74,16 @@ cargo run -p tagger-cli -- --version
 ```
 
 The GTK desktop app (`crates/tagger-gtk`) is left out of the default build because it
-needs GTK 4 and libadwaita development files. It will build inside the GNOME Flatpak SDK
-once the Flatpak manifest lands.
+needs GTK 4.16+ and libadwaita 1.6+ development files (GNOME 47 or later). On a system that
+has them, or in a container such as a Fedora toolbox or distrobox with `gtk4-devel` and
+`libadwaita-devel` installed:
+
+```sh
+cargo run -p tagger-gtk -- ~/Music/some-folder   # the folder argument is optional
+```
+
+The undo history is kept in `$XDG_DATA_HOME/taggertuned/journal`, and MusicBrainz responses
+are cached for a week in `$XDG_CACHE_HOME/taggertuned`.
 
 ### Repository layout
 
